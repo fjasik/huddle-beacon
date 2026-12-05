@@ -167,8 +167,10 @@ class Supervisor:
     # --- the node API (NodeControl) ---
 
     def telemetry(self) -> Telemetry:
+        """The last check's telemetry, with the clock read now: the main node measures clock offsets from it."""
         assert self._telemetry is not None, "refresh_telemetry runs before the servers start"
-        return self._telemetry
+        now = {"clock_unix_ms": int(time.time() * 1000)}
+        return self._telemetry.model_copy(update={"system": self._telemetry.system.model_copy(update=now)})
 
     def roster(self) -> list[dict[str, Any]]:
         beacon = self.part("beacon")

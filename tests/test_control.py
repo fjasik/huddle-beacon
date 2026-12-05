@@ -437,6 +437,9 @@ async def test_the_main_node_collects_reads_logs_and_acts_over_mutual_tls(tmp_pa
         view = next(v for v in overview.nodes if v.node == "beacon-2")
         assert view.reachable and view.telemetry is not None and view.telemetry.node == "beacon-2"
         assert view.clock_offset_ms is not None and abs(view.clock_offset_ms) < 1000
+        node.supervisor._telemetry.system.clock_unix_ms -= 60_000  # type: ignore[union-attr]  # a minute-old check
+        await collector.collect_once()
+        assert abs(collector.views[2].clock_offset_ms or 1e9) < 1000  # the clock is read when it answers
         assert len(overview.history["beacon-2"]) == 1
         logs = await collector.logs(2, LogPart.BEACON, 3)
         assert logs.lines == ["beacon line 0", "beacon line 1", "beacon line 2"]
