@@ -341,8 +341,10 @@ class Certificate(Part):
 
 
 class Supervisor:
-    def __init__(self, parts: list[Part], name: str, interval_s: float = 60.0) -> None:
+    def __init__(self, parts: list[Part], name: str, interval_s: float = 60.0, first_check_s: float = 15.0) -> None:
         self.parts = parts
+        self.first_check_s = first_check_s
+        """the first check waits this long, so a part that has just started is not reported down"""
         self.name = name
         self.interval_s = interval_s
         self.started = time.time()
@@ -372,6 +374,8 @@ class Supervisor:
 
     async def run(self, stopping: asyncio.Event) -> None:
         await self.start()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stopping.wait(), min(self.first_check_s, self.interval_s))
         while not stopping.is_set():
             await self.check_all()
             with contextlib.suppress(TimeoutError):
@@ -435,7 +439,7 @@ def build_status_app(supervisor: Supervisor) -> web.Application:
 async def supervise(config_path: Path) -> None:
     config = Config.load(config_path)
     supervisor = Supervisor(build_parts(config, config_path), config.name, config.check_interval_s)
-    runner = web.AppRunner(build_status_app(supervisor))
+    runner = web.AppRunner(build_status_app(supervisor), access_log=None)  # a phone reloads it every 15 s
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", config.status_port).start()
     log.info("status page on port %d", config.status_port)
