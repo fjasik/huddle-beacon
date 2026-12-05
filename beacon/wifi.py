@@ -14,6 +14,7 @@ change undoes itself after S seconds unless `wifi --confirm` runs first, so a wr
 from __future__ import annotations
 
 import subprocess
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ REVERT_UNIT = "huddle-wifi-revert"
 SUBNET = "10.42.0"
 PRIORITY = 100
 """above a home network's (Pi OS gives the first Wi-Fi 10)"""
+SCAN_WAITS = 5
 
 
 class Role(Enum):
@@ -134,6 +136,33 @@ def apply(wifi: WifiConfig, trial_s: int | None = None, run: Run = _run, root: P
     run(["nmcli", "connection", "up", PROFILE])
     done.append(f"{PROFILE} up")
     return done
+
+
+def on_field(wifi: WifiConfig, run: Run = _run) -> bool:
+    """Whether the Wi-Fi is on the field network now."""
+    devices = run(["nmcli", "-t", "-f", "DEVICE,CONNECTION", "device"]).splitlines()
+    return f"{wifi.interface}:{PROFILE}" in devices
+
+
+def ensure(wifi: WifiConfig, run: Run = _run, sleep: Callable[[float], None] = time.sleep) -> str:
+    """Move a client onto the field network when it can hear it. Meant to run every minute or so.
+
+    A client that boots before the host has started the network joins a home network instead, and NetworkManager never
+    leaves a working connection for a better one. A directed scan finds the hidden network without dropping the
+    current connection, so this only switches when the switch can work. Needs root. Returns what it found or did."""
+    if on_field(wifi, run):
+        return "on the field network"
+    if wifi.role is Role.AP:
+        run(["nmcli", "connection", "up", PROFILE])
+        return "field network restarted"
+    _quiet(run, ["nmcli", "device", "wifi", "rescan", "ssid", wifi.ssid])  # refused while a scan runs: use the last
+    for _ in range(SCAN_WAITS):  # the scan reports after a few seconds
+        sleep(2.0)
+        heard = run(["nmcli", "-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "no"]).splitlines()
+        if wifi.ssid in heard:
+            run(["nmcli", "connection", "up", PROFILE])
+            return "joined the field network"
+    return "field network not in range"
 
 
 def _quiet(run: Run, command: list[str]) -> bool:

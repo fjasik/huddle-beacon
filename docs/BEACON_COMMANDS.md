@@ -14,7 +14,22 @@ sudo setsid nohup sudo -u huddle-beacon /opt/huddle-beacon/venv/bin/python -m be
 After a cold boot the Bluetooth adapter can come up powered off (log: "Failed to register advertisement").
 Fix: `sudo bluetoothctl power on`; the beacon retries every 30 s.
 
-Stop: `sudo pkill -f "beacon run"`. Status: `curl -s http://127.0.0.1:854N/status` (N = Pi number).
+Stop: `sudo pkill -f "^/opt/huddle-beacon/venv/bin/python -m beacon"` (anchored: a plain `-f "beacon run"` also
+kills the shell that runs it when stop and start share one SSH command). Status: `curl -s http://127.0.0.1:854N/status` (N = Pi number).
+
+## Field network (Wi-Fi without a router)
+
+pi-1 hosts a hidden 5 GHz network "huddle field" (channel 36, WPA2; password in `data/field-wifi.psk`). pi-2 and pi-3
+join it. Addresses: beacon N is 10.42.0.N. It comes up at boot; a client falls back to home Wi-Fi when it is out of
+range. A phone or laptop that joins gets an address from pi-1 (DHCP) and can SSH to 10.42.0.N.
+
+```bash
+sudo /opt/huddle-beacon/venv/bin/python -m beacon wifi --config /etc/huddle-beacon/beacon.toml --trial 600
+sudo /opt/huddle-beacon/venv/bin/python -m beacon wifi --confirm     # keep it; otherwise undone after 600 s
+```
+
+From the PC (no Wi-Fi): pi-2 has a cable (`ssh huddle-wired`), the others go through it (`ssh huddle-field-1`, `-3`).
+Wi-Fi tools: `/usr/sbin/iw` (not on the user's PATH), e.g. `sudo /usr/sbin/iw dev wlan0 link`.
 
 ## UWB DL-TDoA anchor
 

@@ -115,3 +115,46 @@ def test_a_field_beacon_advertises_its_field_address(tmp_path: Path) -> None:
     values = provision.beacon_config(3, 5, "192.168.0.69", [], False, True, "client")
     assert values["advertise_url"] == "https://10.42.0.3:8443"
     assert values["wifi"]["role"] == "client"
+
+
+class FieldShell(FakeShell):
+    """A Pi on `connected` (a profile name) that hears `heard` once a scan has reported."""
+
+    def __init__(self, connected: str, heard: list[str]) -> None:
+        super().__init__()
+        self.connected = connected
+        self.heard = heard
+
+    def __call__(self, command: list[str]) -> str:
+        if command[:4] == ["nmcli", "-t", "-f", "DEVICE,CONNECTION"]:
+            super().__call__(command)
+            return f"wlan0:{self.connected}\nlo:lo"
+        if command[:4] == ["nmcli", "-t", "-f", "SSID"]:
+            super().__call__(command)
+            return "\n".join(self.heard)
+        return super().__call__(command)
+
+
+def test_ensure_moves_a_client_off_a_home_network_when_the_field_network_is_heard(tmp_path: Path) -> None:
+    shell = FieldShell("vodafone", ["vodafone", "huddle field"])
+    assert wifi.ensure(field(tmp_path, Role.CLIENT, 2), run=shell, sleep=lambda _: None) == "joined the field network"
+    assert shell.ran("nmcli", "device", "wifi", "rescan", "ssid", "huddle field")
+    assert shell.commands[-1] == ["nmcli", "connection", "up", "huddle-field"]
+
+
+def test_ensure_keeps_the_home_network_when_the_field_network_is_out_of_range(tmp_path: Path) -> None:
+    shell = FieldShell("vodafone", ["vodafone"])
+    assert wifi.ensure(field(tmp_path, Role.CLIENT, 2), run=shell, sleep=lambda _: None) == "field network not in range"
+    assert not shell.ran("nmcli", "connection", "up")
+
+
+def test_ensure_does_nothing_on_the_field_network(tmp_path: Path) -> None:
+    shell = FieldShell("huddle-field", [])
+    assert wifi.ensure(field(tmp_path, Role.CLIENT, 3), run=shell) == "on the field network"
+    assert len(shell.commands) == 1
+
+
+def test_ensure_restarts_a_host_that_stopped_hosting(tmp_path: Path) -> None:
+    shell = FieldShell("", [])
+    assert wifi.ensure(field(tmp_path, Role.AP, 1), run=shell) == "field network restarted"
+    assert shell.commands[-1] == ["nmcli", "connection", "up", "huddle-field"]

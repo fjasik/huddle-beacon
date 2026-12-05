@@ -4,6 +4,7 @@ python -m beacon run --config node1.toml
 python -m beacon keygen --out /etc/huddle-beacon/beacon.key   # once per beacon; prints the public key (hex)
 python -m beacon wifi --config beacon.toml [--trial 300]     # as root: join or host the field network ([wifi])
 python -m beacon wifi --confirm                              # keep it (cancel the trial's undo)
+python -m beacon wifi --config beacon.toml --ensure          # move onto it if it is in range (every minute)
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ def keygen(path: Path) -> str:
     return key.pub.hex()
 
 
-def _wifi(path: Path | None, trial_s: int | None, keep: bool) -> None:
+def _wifi(path: Path | None, trial_s: int | None, keep: bool, check: bool) -> None:
     if keep:
         print("kept" if wifi.confirm() else "nothing to confirm (no trial pending)")
         return
@@ -52,6 +53,9 @@ def _wifi(path: Path | None, trial_s: int | None, keep: bool) -> None:
     config = Config.load(path)
     if config.wifi is None:
         raise SystemExit(f"wifi: {path} has no [wifi] table")
+    if check:
+        print(wifi.ensure(config.wifi))
+        return
     for line in wifi.apply(config.wifi, trial_s):
         print(line)
 
@@ -69,13 +73,14 @@ def main() -> None:
     field.add_argument("--config", type=Path)
     field.add_argument("--trial", type=int, metavar="S", help="undo it after S seconds unless confirmed")
     field.add_argument("--confirm", action="store_true", help="keep the change: cancel a trial's undo")
+    field.add_argument("--ensure", action="store_true", help="move onto the field network if it is in range")
     args = parser.parse_args()
 
     if args.command == "keygen":
         print(keygen(args.out))
         return
     if args.command == "wifi":
-        _wifi(args.config, args.trial, args.confirm)
+        _wifi(args.config, args.trial, args.confirm, args.ensure)
         return
 
     config = Config.load(args.config)
