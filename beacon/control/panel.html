@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Huddle field</title>
+<!-- huddle-node's panel (beacon/control/panel.py). Self-contained: the field network has no internet. -->
+<style>
+:root { --bg:#f4f5f7; --card:#fff; --text:#16181d; --muted:#6b7280; --line:#e3e5ea; --ok:#16a34a; --bad:#dc2626;
+  --warn:#d97706; --accent:#2563eb; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --card:#181b21; --text:#e8eaee; --muted:#9aa1ad;
+  --line:#2a2e36; --accent:#60a5fa; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 system-ui, sans-serif; }
+header { position:sticky; top:0; background:var(--bg); padding:12px 16px 8px; border-bottom:1px solid var(--line); z-index:2; }
+h1 { font-size:20px; margin:0; display:flex; align-items:center; gap:8px; }
+.sub { color:var(--muted); font-size:13px; }
+.bar { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+button, select { font:inherit; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:var(--card);
+  color:var(--text); }
+button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+main { padding:12px 16px 40px; display:grid; gap:12px; max-width:900px; margin:0 auto; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; }
+.card h2 { font-size:17px; margin:0 0 6px; display:flex; align-items:center; gap:8px; }
+.tag { font-size:11px; padding:2px 6px; border-radius:6px; background:var(--line); color:var(--muted); font-weight:600; }
+.dot { width:11px; height:11px; border-radius:50%; display:inline-block; flex:none; }
+.ok { background:var(--ok); } .bad { background:var(--bad); } .warn { background:var(--warn); }
+.parts { display:grid; grid-template-columns:auto auto 1fr; gap:3px 8px; align-items:center; font-size:14px; }
+.parts b { font-weight:600; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:8px; margin-top:10px; }
+.stat { border:1px solid var(--line); border-radius:8px; padding:6px 8px; }
+.stat .k { color:var(--muted); font-size:12px; }
+.stat .v { font-size:16px; font-weight:600; }
+.v.badv { color:var(--bad); } .v.warnv { color:var(--warn); }
+svg.spark { width:100%; height:28px; display:block; margin-top:2px; }
+.acts { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
+.acts select { flex:1 1 160px; }
+details { margin-top:8px; } summary { cursor:pointer; color:var(--muted); font-size:13px; }
+#logs { position:fixed; inset:0; background:var(--bg); display:none; flex-direction:column; z-index:5; }
+#logs header { display:flex; gap:8px; align-items:center; }
+#logs pre { flex:1; overflow:auto; margin:0; padding:8px 16px; font-size:11px; white-space:pre-wrap; word-break:break-all; }
+#toast { position:fixed; left:16px; right:16px; bottom:16px; padding:10px 12px; border-radius:8px; background:var(--text);
+  color:var(--bg); display:none; z-index:6; }
+table { border-collapse:collapse; font-size:13px; } td { padding:2px 8px 2px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span id="all" class="dot"></span> Huddle field</h1>
+  <div class="sub" id="sub">loading…</div>
+  <div class="bar">
+    <button onclick="setClock()">Set clock from this phone</button>
+    <button onclick="location.href='/api/bundle'">Download debug bundle</button>
+  </div>
+</header>
+<main id="nodes"></main>
+<div id="logs">
+  <header><button onclick="closeLogs()">Close</button><b id="logtitle"></b><button onclick="loadLogs()">Refresh</button></header>
+  <pre id="logtext"></pre>
+</div>
+<div id="toast"></div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = (v, unit = "", digits = 0) => v === null || v === undefined ? "–" : `${Number(v).toFixed(digits)}${unit}`;
+let overview = null, logTarget = null;
+
+function toast(text) {
+  const t = $("toast"); t.textContent = text; t.style.display = "block";
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.style.display = "none"), 5000);
+}
+
+function pin() {
+  // Remembered for 5 minutes in this tab only.
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem("pin") || "null"); } catch (e) {}
+  if (saved && Date.now() - saved.at < 300000) return saved.pin;
+  const entered = prompt("PIN");
+  if (entered) { try { sessionStorage.setItem("pin", JSON.stringify({ pin: entered, at: Date.now() })); } catch (e) {} }
+  return entered;
+}
+
+async function post(path, body) {
+  const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await response.json().catch(() => null);
+  if (response.status === 403) { try { sessionStorage.removeItem("pin"); } catch (e) {} }
+  if (!response.ok) throw new Error(typeof data === "string" ? data : `${response.status}`);
+  return data;
+}
+
+async function act(node, select) {
+  const [action, part] = select.value.split(":");
+  if (!action) return;
+  const label = select.options[select.selectedIndex].text;
+  if (["reboot", "shutdown"].includes(action) && !confirm(`${label} beacon-${node}?`)) return;
+  const p = pin(); if (!p) return;
+  try { const r = await post("/api/action", { node, action, part: part || null, pin: p }); toast(`beacon-${node}: ${r.detail}`); }
+  catch (e) { toast(`beacon-${node}: ${e.message}`); }
+  select.value = "";
+}
+
+async function setClock() {
+  const p = pin(); if (!p) return;
+  try { const r = await post("/api/clock", { unix_ms: Date.now(), pin: p }); toast(r.detail); }
+  catch (e) { toast(e.message); }
+}
+
+function openLogs(node, part) { logTarget = { node, part }; $("logs").style.display = "flex"; loadLogs(); }
+function closeLogs() { $("logs").style.display = "none"; logTarget = null; }
+async function loadLogs() {
+  if (!logTarget) return;
+  $("logtitle").textContent = `beacon-${logTarget.node} · ${logTarget.part}`;
+  $("logtext").textContent = "loading…";
+  const response = await fetch(`/api/logs?node=${logTarget.node}&part=${logTarget.part}&lines=300`);
+  const data = await response.json().catch(() => null);
+  $("logtext").textContent = response.ok ? data.lines.join("\n") : String(data);
+  $("logtext").scrollTop = $("logtext").scrollHeight;
+}
+
+function spark(samples, key, invert) {
+  const values = samples.map((s) => s[key]).filter((v) => v !== null && v !== undefined);
+  if (values.length < 2) return "";
+  const lo = Math.min(...values), hi = Math.max(...values), span = hi - lo || 1;
+  const pts = samples.map((s, i) => s[key] === null || s[key] === undefined ? null :
+    `${(i / (samples.length - 1)) * 100},${invert ? 26 - ((s[key] - lo) / span) * 24 : 2 + ((s[key] - lo) / span) * 24}`)
+    .filter(Boolean).join(" ");
+  return `<svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
+function stat(k, v, cls = "", extra = "") { return `<div class="stat"><div class="k">${esc(k)}</div><div class="v ${cls}">${v}</div>${extra}</div>`; }
+
+function card(n, digests) {
+  const t = n.telemetry, hist = (overview.history || {})[n.node] || [];
+  const ok = n.reachable && t && t.ok;
+  const parts = t ? Object.entries(t.parts).map(([name, p]) =>
+    `<span class="dot ${p.ok ? "ok" : "bad"}"></span><b>${esc(name)}</b><span>${esc(p.detail)}</span>`).join("") : "";
+  const s = t ? t.system : null, w = t ? t.wifi : null, beacon = t && t.parts.beacon ? t.parts.beacon.data : {};
+  const uwb = t && t.parts.uwb ? t.parts.uwb.data : {};
+  const power = s && s.power;
+  const stats = [];
+  if (!t || !t.main) {
+    stats.push(stat("signal to main", w && w.signal_dbm !== null ? `${w.signal_dbm} dBm` : "–",
+      w && w.signal_dbm !== null && w.signal_dbm < -75 ? "warnv" : "", spark(hist, "signal_dbm", true)));
+    stats.push(stat("ping", n.ping ? `${fmt(n.ping.rtt_avg_ms, " ms", 1)} · ${fmt(n.ping.loss_pct, "%")} lost` : "–",
+      n.ping && n.ping.loss_pct > 0 ? "warnv" : "", spark(hist, "rtt_ms", false)));
+    stats.push(stat("jitter / max", n.ping ? `${fmt(n.ping.jitter_ms, "", 1)} / ${fmt(n.ping.rtt_max_ms, " ms", 1)}` : "–"));
+    stats.push(stat("bitrate tx/rx", w ? `${fmt(w.tx_bitrate_mbit)}/${fmt(w.rx_bitrate_mbit)} Mb/s` : "–"));
+    stats.push(stat("tx failed", w ? fmt(w.tx_failed) : "–"));
+  } else if (w) {
+    stats.push(stat("clients", w.stations.length));
+    for (const st of w.stations) stats.push(stat(`client ${st.mac.slice(-5)}`, `${fmt(st.tx_bitrate_mbit)} Mb/s, ${fmt(st.tx_failed)} failed`));
+  }
+  stats.push(stat("clock vs main", n.clock_offset_ms === null ? "–" : `${fmt(n.clock_offset_ms, " ms", 1)}`,
+    Math.abs(n.clock_offset_ms || 0) > 500 ? "badv" : ""));
+  if (t && t.clock) stats.push(stat("chrony", `${fmt(t.clock.offset_ms, " ms", 1)}`, t.clock.synced ? "" : "warnv"));
+  if (s) {
+    stats.push(stat("power", power ? (power.under_voltage_now ? "UNDER-VOLTAGE" : power.under_voltage_since_boot ? "sagged earlier" : "fine") : "–",
+      power && power.under_voltage_now ? "badv" : power && power.under_voltage_since_boot ? "warnv" : ""));
+    stats.push(stat("CPU", `${fmt(s.cpu_temp_c, "°C")} · load ${fmt(s.load_1m, "", 2)}`, s.cpu_temp_c > 75 ? "warnv" : ""));
+    stats.push(stat("memory / disk", `${fmt(s.memory_used_pct, "%")} / ${fmt(s.disk_used_pct, "%")}`, s.disk_used_pct > 90 ? "badv" : ""));
+    stats.push(stat("up", `${fmt(s.uptime_s / 3600, " h", 1)}`));
+  }
+  if (beacon.records !== undefined) {
+    const differs = digests.size > 1;
+    stats.push(stat("records", `${beacon.records} · ${esc(String(beacon.digest || "").slice(0, 6))}`, differs ? "warnv" : ""));
+    stats.push(stat("phones", beacon.phones ?? "–"));
+  }
+  let replies = "";
+  if (uwb.replies) {
+    replies = `<table>${Object.entries(uwb.replies).map(([mac, r]) =>
+      `<tr><td>${esc(mac)}</td><td>${r.replies} replies</td><td>${r.failed_pct}% failed</td></tr>`).join("")}</table>`;
+  }
+  const id = n.beacon_id;
+  return `<section class="card">
+    <h2><span class="dot ${ok ? "ok" : "bad"}"></span>${esc(n.node)} ${t && t.main ? '<span class="tag">MAIN</span>' : ""}
+      <span class="sub">${esc(n.address)}${n.reachable ? "" : " · unreachable: " + esc(n.error || "")}</span></h2>
+    <div class="parts">${parts}</div>
+    <div class="grid">${stats.join("")}</div>
+    ${replies}
+    <div class="acts">
+      <select onchange="act(${id}, this)">
+        <option value="">Action…</option>
+        <option value="restart_part:beacon">Restart beacon</option>
+        <option value="restart_part:bluetooth">Restart Bluetooth</option>
+        <option value="restart_part:wifi">Restart Wi-Fi</option>
+        <option value="restart_part:clock">Restart clock (chrony)</option>
+        <option value="restart_part:uwb">Restart UWB</option>
+        <option value="uwb_on">UWB on</option>
+        <option value="uwb_off">UWB off</option>
+        <option value="restart_node">Restart huddle-node</option>
+        <option value="reboot">Reboot</option>
+        <option value="shutdown">Shut down</option>
+      </select>
+      <button onclick="openLogs(${id}, 'beacon')">Beacon log</button>
+      <button onclick="openLogs(${id}, 'uwb')">UWB log</button>
+      <button onclick="openLogs(${id}, 'node')">Node log</button>
+    </div>
+    <details><summary>raw</summary><pre style="font-size:11px;white-space:pre-wrap">${esc(JSON.stringify(n, null, 1))}</pre></details>
+  </section>`;
+}
+
+async function refresh() {
+  try {
+    const response = await fetch("/api/overview");
+    overview = await response.json();
+  } catch (e) { $("sub").textContent = "this node is not answering"; $("all").className = "dot bad"; return; }
+  const nodes = overview.nodes;
+  const digests = new Set(nodes.filter((n) => n.reachable && n.telemetry && n.telemetry.parts.beacon)
+    .map((n) => n.telemetry.parts.beacon.data.digest));
+  const open = [...document.querySelectorAll("details[open]")].map((d) => d.closest(".card").querySelector("h2").textContent);
+  if (!document.activeElement || document.activeElement.tagName !== "SELECT") {
+    $("nodes").innerHTML = nodes.map((n) => card(n, digests)).join("");
+    document.querySelectorAll(".card").forEach((c) => { if (open.includes(c.querySelector("h2").textContent)) c.querySelector("details").open = true; });
+  }
+  const allOk = nodes.every((n) => n.reachable && n.telemetry && n.telemetry.ok);
+  $("all").className = `dot ${allOk ? "ok" : "bad"}`;
+  const synced = digests.size <= 1 ? "beacons in sync" : "beacons NOT in sync";
+  $("sub").textContent = `main ${overview.main} · ${nodes.length} node(s) · ${synced} · ${new Date(overview.generated_unix_ms).toLocaleTimeString()}`;
+}
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

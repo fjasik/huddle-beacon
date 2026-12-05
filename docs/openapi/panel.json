@@ -1,0 +1,818 @@
+{
+  "components": {
+    "schemas": {
+      "Action": {
+        "enum": [
+          "restart_part",
+          "restart_node",
+          "reboot",
+          "shutdown",
+          "uwb_on",
+          "uwb_off"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "Clock": {
+        "description": "chrony: the main node serves time on the field network, the others follow it.",
+        "properties": {
+          "offset_ms": {
+            "description": "how far this clock is from its source (chrony's estimate)",
+            "title": "Offset Ms",
+            "type": "number"
+          },
+          "source": {
+            "description": "what this node follows: the main node, an internet server, or itself",
+            "title": "Source",
+            "type": "string"
+          },
+          "stratum": {
+            "title": "Stratum",
+            "type": "integer"
+          },
+          "synced": {
+            "title": "Synced",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source",
+          "stratum",
+          "offset_ms",
+          "synced"
+        ],
+        "title": "Clock",
+        "type": "object"
+      },
+      "LogPart": {
+        "enum": [
+          "beacon",
+          "uwb",
+          "node"
+        ],
+        "title": "LogPart",
+        "type": "string"
+      },
+      "Logs": {
+        "properties": {
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "node": {
+            "title": "Node",
+            "type": "string"
+          },
+          "part": {
+            "$ref": "#/components/schemas/LogPart"
+          }
+        },
+        "required": [
+          "node",
+          "part",
+          "lines"
+        ],
+        "title": "Logs",
+        "type": "object"
+      },
+      "NodeView": {
+        "description": "One node as the main node sees it.",
+        "properties": {
+          "address": {
+            "title": "Address",
+            "type": "string"
+          },
+          "beacon_id": {
+            "title": "Beacon Id",
+            "type": "integer"
+          },
+          "clock_offset_ms": {
+            "description": "its clock minus the main's, from the request timing",
+            "nullable": true,
+            "title": "Clock Offset Ms",
+            "type": "number"
+          },
+          "error": {
+            "nullable": true,
+            "title": "Error",
+            "type": "string"
+          },
+          "node": {
+            "title": "Node",
+            "type": "string"
+          },
+          "ping": {
+            "$ref": "#/components/schemas/Ping",
+            "nullable": true
+          },
+          "reachable": {
+            "title": "Reachable",
+            "type": "boolean"
+          },
+          "request_ms": {
+            "description": "round trip of the telemetry request (mutual TLS)",
+            "nullable": true,
+            "title": "Request Ms",
+            "type": "number"
+          },
+          "seen_s_ago": {
+            "description": "since its telemetry last arrived",
+            "nullable": true,
+            "title": "Seen S Ago",
+            "type": "number"
+          },
+          "telemetry": {
+            "$ref": "#/components/schemas/Telemetry",
+            "nullable": true
+          }
+        },
+        "required": [
+          "node",
+          "beacon_id",
+          "address",
+          "reachable",
+          "seen_s_ago",
+          "request_ms",
+          "clock_offset_ms",
+          "ping",
+          "telemetry"
+        ],
+        "title": "NodeView",
+        "type": "object"
+      },
+      "Overview": {
+        "description": "The panel's view: every node, now and over the last two hours. GET /api/overview.",
+        "properties": {
+          "generated_unix_ms": {
+            "title": "Generated Unix Ms",
+            "type": "integer"
+          },
+          "history": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/Sample"
+              },
+              "type": "array"
+            },
+            "description": "per node, oldest first",
+            "title": "History",
+            "type": "object"
+          },
+          "main": {
+            "title": "Main",
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/NodeView"
+            },
+            "title": "Nodes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "main",
+          "generated_unix_ms",
+          "nodes",
+          "history"
+        ],
+        "title": "Overview",
+        "type": "object"
+      },
+      "PanelAction": {
+        "description": "POST /api/action on the panel: an action on one node, with the PIN.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/Action"
+          },
+          "node": {
+            "description": "beacon ID",
+            "title": "Node",
+            "type": "integer"
+          },
+          "part": {
+            "description": "for restart_part: bluetooth, wifi, beacon, uwb or clock",
+            "nullable": true,
+            "title": "Part",
+            "type": "string"
+          },
+          "pin": {
+            "title": "Pin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "node",
+          "pin"
+        ],
+        "title": "PanelAction",
+        "type": "object"
+      },
+      "PartHealth": {
+        "description": "One part of a node (bluetooth, wifi, beacon, uwb, clock, certificate) at its last check.",
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "description": "the numbers behind it, per part",
+            "title": "Data",
+            "type": "object"
+          },
+          "detail": {
+            "description": "why, in a few words",
+            "title": "Detail",
+            "type": "string"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "detail"
+        ],
+        "title": "PartHealth",
+        "type": "object"
+      },
+      "Ping": {
+        "description": "The main node pinging another over the field network.",
+        "properties": {
+          "jitter_ms": {
+            "description": "mean deviation of the round trips",
+            "nullable": true,
+            "title": "Jitter Ms",
+            "type": "number"
+          },
+          "loss_pct": {
+            "title": "Loss Pct",
+            "type": "number"
+          },
+          "rtt_avg_ms": {
+            "nullable": true,
+            "title": "Rtt Avg Ms",
+            "type": "number"
+          },
+          "rtt_max_ms": {
+            "nullable": true,
+            "title": "Rtt Max Ms",
+            "type": "number"
+          },
+          "rtt_min_ms": {
+            "nullable": true,
+            "title": "Rtt Min Ms",
+            "type": "number"
+          },
+          "sent": {
+            "title": "Sent",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sent",
+          "loss_pct",
+          "rtt_min_ms",
+          "rtt_avg_ms",
+          "rtt_max_ms",
+          "jitter_ms"
+        ],
+        "title": "Ping",
+        "type": "object"
+      },
+      "Power": {
+        "description": "From the Pi's firmware (vcgencmd get_throttled). A Pi 4 cannot measure watts; under-voltage is what matters on\na power bank: the supply sagged below about 4.63 V.",
+        "properties": {
+          "raw": {
+            "description": "the firmware's bit field, e.g. 0x50000",
+            "title": "Raw",
+            "type": "string"
+          },
+          "throttled_now": {
+            "title": "Throttled Now",
+            "type": "boolean"
+          },
+          "throttled_since_boot": {
+            "title": "Throttled Since Boot",
+            "type": "boolean"
+          },
+          "under_voltage_now": {
+            "title": "Under Voltage Now",
+            "type": "boolean"
+          },
+          "under_voltage_since_boot": {
+            "title": "Under Voltage Since Boot",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "under_voltage_now",
+          "throttled_now",
+          "under_voltage_since_boot",
+          "throttled_since_boot",
+          "raw"
+        ],
+        "title": "Power",
+        "type": "object"
+      },
+      "Result": {
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "detail"
+        ],
+        "title": "Result",
+        "type": "object"
+      },
+      "Sample": {
+        "description": "One point of a node's history (every collection, about 10 s apart).",
+        "properties": {
+          "clock_offset_ms": {
+            "nullable": true,
+            "title": "Clock Offset Ms",
+            "type": "number"
+          },
+          "cpu_temp_c": {
+            "nullable": true,
+            "title": "Cpu Temp C",
+            "type": "number"
+          },
+          "loss_pct": {
+            "nullable": true,
+            "title": "Loss Pct",
+            "type": "number"
+          },
+          "reachable": {
+            "title": "Reachable",
+            "type": "boolean"
+          },
+          "records": {
+            "nullable": true,
+            "title": "Records",
+            "type": "integer"
+          },
+          "rtt_ms": {
+            "nullable": true,
+            "title": "Rtt Ms",
+            "type": "number"
+          },
+          "signal_dbm": {
+            "nullable": true,
+            "title": "Signal Dbm",
+            "type": "integer"
+          },
+          "t": {
+            "description": "Unix ms on the main node",
+            "title": "T",
+            "type": "integer"
+          },
+          "under_voltage": {
+            "nullable": true,
+            "title": "Under Voltage",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "t",
+          "reachable",
+          "signal_dbm",
+          "rtt_ms",
+          "loss_pct",
+          "clock_offset_ms",
+          "cpu_temp_c",
+          "records",
+          "under_voltage"
+        ],
+        "title": "Sample",
+        "type": "object"
+      },
+      "SetClock": {
+        "description": "POST /api/clock on the panel: set the main node's clock from the phone's (chrony passes it on).",
+        "properties": {
+          "pin": {
+            "title": "Pin",
+            "type": "string"
+          },
+          "unix_ms": {
+            "title": "Unix Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unix_ms",
+          "pin"
+        ],
+        "title": "SetClock",
+        "type": "object"
+      },
+      "Station": {
+        "description": "A client of the field network, as the host sees it. The Pi's Wi-Fi driver gives no signal here.",
+        "properties": {
+          "connected_s": {
+            "nullable": true,
+            "title": "Connected S",
+            "type": "integer"
+          },
+          "inactive_ms": {
+            "nullable": true,
+            "title": "Inactive Ms",
+            "type": "integer"
+          },
+          "mac": {
+            "title": "Mac",
+            "type": "string"
+          },
+          "rx_bitrate_mbit": {
+            "nullable": true,
+            "title": "Rx Bitrate Mbit",
+            "type": "number"
+          },
+          "tx_bitrate_mbit": {
+            "nullable": true,
+            "title": "Tx Bitrate Mbit",
+            "type": "number"
+          },
+          "tx_failed": {
+            "description": "packets to it that were never acknowledged, since it joined",
+            "nullable": true,
+            "title": "Tx Failed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mac",
+          "tx_bitrate_mbit",
+          "rx_bitrate_mbit",
+          "tx_failed",
+          "inactive_ms",
+          "connected_s"
+        ],
+        "title": "Station",
+        "type": "object"
+      },
+      "System": {
+        "properties": {
+          "clock_unix_ms": {
+            "description": "this node's wall clock when it answered",
+            "title": "Clock Unix Ms",
+            "type": "integer"
+          },
+          "cpu_temp_c": {
+            "nullable": true,
+            "title": "Cpu Temp C",
+            "type": "number"
+          },
+          "disk_used_pct": {
+            "description": "of the root file system (records and logs live there)",
+            "title": "Disk Used Pct",
+            "type": "number"
+          },
+          "load_1m": {
+            "title": "Load 1M",
+            "type": "number"
+          },
+          "memory_used_pct": {
+            "title": "Memory Used Pct",
+            "type": "number"
+          },
+          "model": {
+            "description": "e.g. Raspberry Pi 4 Model B Rev 1.5",
+            "title": "Model",
+            "type": "string"
+          },
+          "power": {
+            "$ref": "#/components/schemas/Power",
+            "nullable": true
+          },
+          "uptime_s": {
+            "title": "Uptime S",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model",
+          "uptime_s",
+          "clock_unix_ms",
+          "cpu_temp_c",
+          "load_1m",
+          "memory_used_pct",
+          "disk_used_pct",
+          "power"
+        ],
+        "title": "System",
+        "type": "object"
+      },
+      "Telemetry": {
+        "description": "Everything one node knows about itself. GET /telemetry on the node API.",
+        "properties": {
+          "beacon_id": {
+            "title": "Beacon Id",
+            "type": "integer"
+          },
+          "clock": {
+            "$ref": "#/components/schemas/Clock",
+            "nullable": true
+          },
+          "main": {
+            "description": "this node collects from the others and serves the panel",
+            "title": "Main",
+            "type": "boolean"
+          },
+          "node": {
+            "description": "beacon-N",
+            "title": "Node",
+            "type": "string"
+          },
+          "ok": {
+            "description": "every part is fine",
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "parts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PartHealth"
+            },
+            "title": "Parts",
+            "type": "object"
+          },
+          "system": {
+            "$ref": "#/components/schemas/System"
+          },
+          "wifi": {
+            "$ref": "#/components/schemas/WifiLink",
+            "nullable": true
+          }
+        },
+        "required": [
+          "node",
+          "beacon_id",
+          "main",
+          "ok",
+          "parts",
+          "system",
+          "wifi",
+          "clock"
+        ],
+        "title": "Telemetry",
+        "type": "object"
+      },
+      "WifiLink": {
+        "description": "The field network from this node: the host lists its clients, a client reports the host's signal.",
+        "properties": {
+          "address": {
+            "title": "Address",
+            "type": "string"
+          },
+          "on_field": {
+            "title": "On Field",
+            "type": "boolean"
+          },
+          "role": {
+            "description": "ap (hosts the field network) or client",
+            "title": "Role",
+            "type": "string"
+          },
+          "rx_bitrate_mbit": {
+            "nullable": true,
+            "title": "Rx Bitrate Mbit",
+            "type": "number"
+          },
+          "signal_dbm": {
+            "description": "the host as this client hears it",
+            "nullable": true,
+            "title": "Signal Dbm",
+            "type": "integer"
+          },
+          "stations": {
+            "items": {
+              "$ref": "#/components/schemas/Station"
+            },
+            "title": "Stations",
+            "type": "array"
+          },
+          "tx_bitrate_mbit": {
+            "nullable": true,
+            "title": "Tx Bitrate Mbit",
+            "type": "number"
+          },
+          "tx_failed": {
+            "nullable": true,
+            "title": "Tx Failed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "role",
+          "on_field",
+          "address"
+        ],
+        "title": "WifiLink",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "Huddle panel API",
+    "version": "1"
+  },
+  "openapi": "3.0.0",
+  "paths": {
+    "/api/action": {
+      "post": {
+        "description": "Do something on one node: restart a part or the node, reboot, shut down, UWB on or off. Needs the PIN.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PanelAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            },
+            "description": "what was done"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "wrong PIN"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "too many wrong PINs; wait a minute"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "that node did not answer"
+          }
+        },
+        "tags": [
+          "panel"
+        ]
+      }
+    },
+    "/api/clock": {
+      "post": {
+        "description": "Set this node's clock from the phone's (on the main node, chrony then brings the others in line).",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetClock"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            },
+            "description": "what was done"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "wrong PIN"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "too many wrong PINs; wait a minute"
+          }
+        },
+        "tags": [
+          "panel"
+        ]
+      }
+    },
+    "/api/logs": {
+      "get": {
+        "description": "The newest lines of one node's log (beacon, uwb or node).",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "title": "node",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "part",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/LogPart",
+              "title": "part"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lines",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "title": "lines",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Logs"
+                }
+              }
+            },
+            "description": "the lines, oldest first"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "lines out of range (1-5000)"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "that node did not answer"
+          }
+        },
+        "tags": [
+          "panel"
+        ]
+      }
+    },
+    "/api/overview": {
+      "get": {
+        "description": "Every node now and its last two hours (on a node other than the main: itself only).",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Overview"
+                }
+              }
+            },
+            "description": "the overview"
+          }
+        },
+        "tags": [
+          "panel"
+        ]
+      }
+    }
+  }
+}

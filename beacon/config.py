@@ -23,8 +23,11 @@ gossip_interval_s = 1.5
 gossip_fanout = 2
 roster_interval_s = 600
 
-status_port = 8500                          # huddle-node's status page, on every address (beacon/supervisor.py)
-check_interval_s = 60                       # how often huddle-node checks each part
+[control]                                   # huddle-node (beacon/control/)
+main_id = 1                                 # the node that collects from the others and serves the panel
+pin_hash = "pbkdf2-sha256$..."              # the panel's PIN for actions (tools/provision.py makes it)
+panel_port = 8500                           # the panel, plain HTTP on every address
+api_port = 8451                             # the node API, mutual TLS (default 8450 + beacon_id)
 
 [wifi]                                      # optional: the field network (beacon/wifi.py)
 role = "client"                             # "ap" on the beacon that hosts it
@@ -41,7 +44,10 @@ responders = ["a3", "a4"]
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -82,12 +88,19 @@ class Config:
     roster_interval_s: float = 600.0
     wifi: WifiConfig | None = None
     uwb: UwbConfig | None = None
-    status_port: int = 8500
-    check_interval_s: float = 60.0
+    control: ControlConfig = field(default_factory=lambda: ControlConfig())
 
     @property
     def name(self) -> str:
         return f"beacon-{self.beacon_id}"
+
+    @property
+    def is_main(self) -> bool:
+        return self.beacon_id == self.control.main_id
+
+    @property
+    def api_port(self) -> int:
+        return self.control.api_port or node_api_port(self.beacon_id)
 
     @classmethod
     def load(cls, path: Path) -> Config:
@@ -96,10 +109,50 @@ class Config:
             raw["wifi"] = WifiConfig.from_toml(raw["wifi"], path.parent, raw["beacon_id"])
         if "uwb" in raw:
             raw["uwb"] = UwbConfig.from_toml(raw["uwb"])
+        raw["control"] = ControlConfig(**raw.get("control", {}))
         for key in PATH_FIELDS:
             value = Path(raw[key])
             raw[key] = value if value.is_absolute() else path.parent / value
         return cls(**raw)
+
+
+@dataclass(frozen=True)
+class ControlConfig:
+    """huddle-node's own settings (beacon/control/)."""
+
+    main_id: int = 1
+    pin_hash: str = ""
+    """an empty hash refuses every action"""
+    panel_port: int = 8500
+    api_port: int = 0
+    """0: 8450 + beacon_id"""
+    check_interval_s: float = 60.0
+    collect_interval_s: float = 10.0
+
+
+NODE_API_PORT_BASE = 8450
+PIN_ITERATIONS = 200_000
+
+
+def node_api_port(beacon_id: int) -> int:
+    return NODE_API_PORT_BASE + beacon_id
+
+
+def hash_pin(pin: str, salt: bytes | None = None) -> str:
+    salt = salt or secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", pin.encode(), salt, PIN_ITERATIONS)
+    return f"pbkdf2-sha256${PIN_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def check_pin(pin: str, pin_hash: str) -> bool:
+    try:
+        scheme, iterations, salt, expected = pin_hash.split("$")
+    except ValueError:
+        return False
+    if scheme != "pbkdf2-sha256":
+        return False
+    digest = hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(salt), int(iterations))
+    return hmac.compare_digest(digest.hex(), expected)
 
 
 def ports(beacon_id: int) -> dict[str, int]:

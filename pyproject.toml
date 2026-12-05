@@ -14,6 +14,8 @@ dependencies = [
     "aiohttp>=3.9",
     "cryptography>=42",
     "zeroconf>=0.132",
+    "pydantic>=2.6,<3",
+    "aiohttp-pydantic>=3.0,<4",
 ]
 
 [project.optional-dependencies]
@@ -32,6 +34,7 @@ include = ["beacon*"]
 
 [tool.setuptools.package-data]
 "beacon.net" = ["*.html"]
+"beacon.control" = ["*.html"]
 
 [tool.ruff]
 line-length = 120
@@ -44,10 +47,15 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC"]
 python_version = "3.11"
 strict = true
 packages = ["beacon"]
+plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["nacl.*", "cbor2.*"]
+module = ["nacl.*", "cbor2.*", "aiohttp_pydantic.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["beacon.control.node_api", "beacon.control.panel"]
+disallow_subclassing_any = false  # PydanticView has no type information
 
 [[tool.mypy.overrides]]
 module = ["beacon.phone.gatt"]

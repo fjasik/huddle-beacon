@@ -1,14 +1,6 @@
-"""huddle-node: everything a field beacon runs, started at power-up and watched.
-
-    sudo python -m beacon supervise --config /etc/huddle-beacon/beacon.toml     # what huddle-node.service runs
-
-In order: Bluetooth on (it can boot powered off), the field network ([wifi]), the beacon (`beacon run`, as the
-huddle-beacon user), the UWB anchor ([uwb], enabled = true). A part that stops is restarted after a growing pause.
-Every minute each part is checked and, where it can be, fixed: Bluetooth powered off, a client stuck on another
-network, a beacon whose status page stopped answering. The result is a status page on every address, port 8500, for
-a phone on the field network: http://10.42.0.N:8500/ (JSON at /status).
-
-Runs as root: it changes the network, the radio and services, and starts the parts as their own users.
+"""The parts huddle-node keeps running on a node: Bluetooth, the field network, the beacon, the UWB anchor, the clock
+and the certificate. Each starts, says how it is when checked (once a minute) and fixes what it can; a process that
+stops is started again. Run by beacon/control/supervisor.py, as root.
 """
 
 from __future__ import annotations
@@ -18,7 +10,7 @@ import contextlib
 import json
 import logging
 import os
-import signal
+import shutil
 import subprocess
 import sys
 import time
@@ -29,10 +21,10 @@ from typing import Any
 
 import aiohttp
 import cbor2
-from aiohttp import web
 
 from beacon import wifi
 from beacon.config import Config
+from beacon.control import system
 from beacon.uwb import UCI_BRIDGE, ReplyStats, UwbConfig
 
 log = logging.getLogger("huddle-node")
@@ -40,6 +32,8 @@ log = logging.getLogger("huddle-node")
 BEACON_USER = "huddle-beacon"
 CERT_WARN_DAYS = 14
 UWB_LOG_DIR = Path("/var/log/huddle-node")
+STATE_FILE = Path("/var/lib/huddle-node/state.json")
+"""choices made from the panel that outlive a reboot (UWB on or off)"""
 FAILED_PCT_WARN = 20.0
 
 
@@ -60,6 +54,12 @@ class Part:
 
     async def check(self) -> Health:
         return Health(True, "")
+
+    async def restart(self) -> str:
+        """The panel's "restart" for this part. Returns what it did."""
+        await self.stop()
+        await self.start()
+        return f"{self.name} restarted"
 
     async def stop(self) -> None:
         return None
@@ -100,6 +100,11 @@ class Bluetooth(Part):
         await self.start()
         return Health(await self._powered(), "was off; powered on again")
 
+    async def restart(self) -> str:
+        await _shell(["bluetoothctl", "power", "off"])
+        await self.start()
+        return "bluetooth powered off and on"
+
 
 class Network(Part):
     """The field network: hosted by the initiator, joined by the rest (beacon/wifi.py)."""
@@ -115,6 +120,10 @@ class Network(Part):
                 log.info("wifi: %s", line)
         except subprocess.CalledProcessError:  # a client with the host out of range (yet): the checks join later
             log.info("wifi: field network not up here yet; checking every minute")
+
+    async def restart(self) -> str:
+        await _shell(["nmcli", "connection", "up", wifi.PROFILE])
+        return "field network brought up again"
 
     async def check(self) -> Health:
         found = await asyncio.to_thread(wifi.ensure, self.config)
@@ -204,10 +213,16 @@ class Process(Part):
     def running(self) -> bool:
         return self.process is not None and self.process.returncode is None
 
-    def restart(self) -> None:
+    def kick(self) -> None:
         """Stop the process; the keeper starts it again."""
         if self.running and self.process:
             self.process.terminate()
+
+    async def restart(self) -> str:
+        if not self.running:
+            return f"{self.name} is not running"
+        self.kick()
+        return f"{self.name} stopped; starting again in {self.first_pause_s:.0f} s"
 
     async def check(self) -> Health:
         up_s = round(time.monotonic() - self.started_at) if self.running else 0
@@ -237,6 +252,7 @@ class Beacon(Process):
         super().__init__("beacon", command, user=BEACON_USER, groups=["bluetooth"])
         self.config = config
         self.silent_checks = 0
+        self.last_status: dict[str, Any] = {}
 
     async def status(self) -> dict[str, Any] | None:
         url = f"http://127.0.0.1:{self.config.dev_port}/status"
@@ -258,9 +274,10 @@ class Beacon(Process):
             if self.silent_checks >= 3:
                 log.warning("beacon: status page silent for 3 checks, restarting it")
                 self.silent_checks = 0
-                self.restart()
+                self.kick()
             return Health(False, f"status page not answering ({self.silent_checks})", health.data)
         self.silent_checks = 0
+        self.last_status = status
         peers = status.get("peers", [])
         up = sorted(p.get("name") or p["url"] for p in peers if p.get("up"))
         roster = len(status.get("roster", []))
@@ -279,16 +296,36 @@ class Beacon(Process):
 class Anchor(Process):
     """The UWB anchor. The initiator's output is counted per responder; its log goes to /var/log/huddle-node."""
 
-    def __init__(self, config: UwbConfig, log_dir: Path = UWB_LOG_DIR) -> None:
+    def __init__(self, config: UwbConfig, log_dir: Path = UWB_LOG_DIR, state_file: Path = STATE_FILE) -> None:
         self.stats = ReplyStats()
         self.log_dir = log_dir
+        self.state_file = state_file
         self._log: Any = None
         super().__init__(
             "uwb", config.command(), user=config.user, on_line=self._line, start_delay_s=config.start_delay_s
         )
         self.config = config
+        self.enabled = load_state(state_file).get("uwb_enabled", config.enabled)
+
+    async def switch(self, on: bool) -> str:
+        """On or off from the panel; remembered across reboots (config's `enabled` is the default)."""
+        state = load_state(self.state_file)
+        state["uwb_enabled"] = on
+        save_state(self.state_file, state)
+        if on == self.enabled:
+            return f"uwb already {'on' if on else 'off'}"
+        self.enabled = on
+        if on:
+            self._stopping = False
+            self.start_delay_s = 0.0  # switched on by hand: the responders are up already
+            await self.start()
+            return "uwb on"
+        await self.stop()
+        return "uwb off"
 
     async def start(self) -> None:
+        if not self.enabled:
+            return
         with contextlib.suppress(subprocess.CalledProcessError, FileNotFoundError):
             await _shell(["systemctl", "stop", UCI_BRIDGE])  # it holds /dev/uci0
         self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -301,6 +338,8 @@ class Anchor(Process):
         self.stats.feed(line)
 
     async def check(self) -> Health:
+        if not self.enabled:
+            return Health(True, "off (switch on from the panel)", {"enabled": False})
         health = await super().check()
         if self._log:
             self._log.flush()
@@ -316,6 +355,11 @@ class Anchor(Process):
         await super().stop()
         if self._log:
             self._log.close()
+            self._log = None
+
+    def log_file(self) -> Path | None:
+        files = sorted(self.log_dir.glob("uwb-*.log"))
+        return files[-1] if files else None
 
 
 class Certificate(Part):
@@ -340,113 +384,62 @@ class Certificate(Part):
         return Health(days > CERT_WARN_DAYS, f"expires {when} ({days:.0f} days)", {"days_left": round(days)})
 
 
-class Supervisor:
-    def __init__(self, parts: list[Part], name: str, interval_s: float = 60.0, first_check_s: float = 15.0) -> None:
-        self.parts = parts
-        self.first_check_s = first_check_s
-        """the first check waits this long, so a part that has just started is not reported down"""
-        self.name = name
-        self.interval_s = interval_s
-        self.started = time.time()
-        self.health: dict[str, Health] = {}
-        self.checked_at = 0.0
+class TimeSync(Part):
+    """chrony on the field network: the main node serves time (from the internet when it has it, else its own
+    clock), the others follow it. So every node's clock agrees with the main's, and the panel can set the main's from
+    a phone. Config in /etc/chrony/conf.d/huddle.conf; chrony restarts when it changes."""
+
+    name = "clock"
+    CONF = Path("/etc/chrony/conf.d/huddle.conf")
+    WARN_MS = 100.0
+
+    def __init__(self, main: bool, main_address: str, subnet: str, conf: Path = CONF) -> None:
+        self.main = main
+        self.conf = conf
+        if main:
+            lines = [
+                f"allow {subnet}",
+                "local stratum 8  # serve time even with no internet (its own clock)",
+                "makestep 1 -1  # a clock set from the panel jumps at once",
+            ]
+        else:
+            lines = [f"server {main_address} iburst prefer minpoll 4 maxpoll 6", "makestep 1 -1"]
+        self.text = "# written by huddle-node (beacon/control/parts.py)\n" + "\n".join(lines) + "\n"
 
     async def start(self) -> None:
-        for part in self.parts:
-            try:
-                await part.start()
-                log.info("%s: started", part.name)
-            except Exception as err:  # one part failing to start must not keep the others down
-                log.error("%s: failed to start (%s); the checks will retry", part.name, err)
+        if not shutil.which("chronyc"):
+            log.warning("clock: chrony is not installed; the clocks are not kept in line")
+            return
+        current = self.conf.read_text() if self.conf.exists() else ""
+        if current != self.text:
+            self.conf.parent.mkdir(parents=True, exist_ok=True)
+            self.conf.write_text(self.text)
+            await _shell(["systemctl", "restart", "chrony"])
+            log.info("clock: chrony configured (%s)", "serving time" if self.main else "following the main node")
 
-    async def check_all(self) -> None:
-        for part in self.parts:
-            try:
-                health = await part.check()
-            except Exception as err:
-                health = Health(False, f"check failed: {err}")
-            if not health.ok and self.health.get(part.name, health).ok:
-                log.warning("%s: %s", part.name, health.detail)
-            elif health.ok and not self.health.get(part.name, health).ok:
-                log.info("%s: fine again (%s)", part.name, health.detail)
-            self.health[part.name] = health
-        self.checked_at = time.time()
+    async def check(self) -> Health:
+        clock = await asyncio.to_thread(system.read_clock)
+        if clock is None:
+            return Health(False, "chrony not installed or not answering")
+        data = clock.model_dump()
+        if self.main:
+            return Health(True, f"serving time; source: {clock.source}", data)
+        ok = clock.synced and abs(clock.offset_ms) < self.WARN_MS and clock.source != "this node's own clock"
+        return Health(ok, f"{clock.offset_ms:+.1f} ms from {clock.source}", data)
 
-    async def run(self, stopping: asyncio.Event) -> None:
-        await self.start()
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(stopping.wait(), min(self.first_check_s, self.interval_s))
-        while not stopping.is_set():
-            await self.check_all()
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stopping.wait(), self.interval_s)
-        for part in reversed(self.parts):
-            await part.stop()
-
-    def status(self) -> dict[str, Any]:
-        return {
-            "node": self.name,
-            "ok": all(h.ok for h in self.health.values()),
-            "up_s": round(time.time() - self.started),
-            "checked_s_ago": round(time.time() - self.checked_at) if self.checked_at else None,
-            "parts": {name: {"ok": h.ok, "detail": h.detail, **h.data} for name, h in self.health.items()},
-        }
+    async def restart(self) -> str:
+        await _shell(["systemctl", "restart", "chrony"])
+        return "chrony restarted"
 
 
-def build_parts(config: Config, config_path: Path) -> list[Part]:
-    parts: list[Part] = []
-    if config.ble:
-        parts.append(Bluetooth())
-    if config.wifi:
-        parts.append(Network(config.wifi))
-    parts.append(Beacon(config, config_path))
-    if config.uwb and config.uwb.enabled:
-        parts.append(Anchor(config.uwb))
-    parts.append(Certificate(config.compact_cert_file))
-    return parts
-
-
-def status_page(supervisor: Supervisor) -> str:
-    """A page a phone can read: one line per part, green or red. Reloads every 15 s."""
-    status = supervisor.status()
-    rows = "".join(
-        f"<tr><td>{'🟢' if p['ok'] else '🔴'}</td><td><b>{name}</b></td><td>{p['detail']}</td></tr>"
-        for name, p in status["parts"].items()
-    )
-    raw = json.dumps(status, indent=1)
-    return (
-        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-        f"<meta http-equiv=refresh content=15><title>{status['node']}</title>"
-        "<style>body{font:15px system-ui;margin:16px}td{padding:4px 8px;vertical-align:top}"
-        "pre{font-size:11px;white-space:pre-wrap}</style>"
-        f"<h2>{status['node']} {'🟢' if status['ok'] else '🔴'}</h2><table>{rows}</table>"
-        f"<p>up {status['up_s']} s, checked {status['checked_s_ago']} s ago</p><pre>{raw}</pre>"
-    )
-
-
-def build_status_app(supervisor: Supervisor) -> web.Application:
-    async def page(_: web.Request) -> web.Response:
-        return web.Response(text=status_page(supervisor), content_type="text/html")
-
-    async def status(_: web.Request) -> web.Response:
-        return web.json_response(supervisor.status())
-
-    app = web.Application()
-    app.add_routes([web.get("/", page), web.get("/status", status)])
-    return app
-
-
-async def supervise(config_path: Path) -> None:
-    config = Config.load(config_path)
-    supervisor = Supervisor(build_parts(config, config_path), config.name, config.check_interval_s)
-    runner = web.AppRunner(build_status_app(supervisor), access_log=None)  # a phone reloads it every 15 s
-    await runner.setup()
-    await web.TCPSite(runner, "0.0.0.0", config.status_port).start()
-    log.info("status page on port %d", config.status_port)
-    stopping = asyncio.Event()
-    with contextlib.suppress(NotImplementedError):
-        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stopping.set)
+def load_state(path: Path) -> dict[str, Any]:
     try:
-        await supervisor.run(stopping)
-    finally:
-        await runner.cleanup()
+        loaded: dict[str, Any] = json.loads(path.read_text())
+        return loaded
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(path: Path, state: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state))

@@ -19,9 +19,9 @@ from pathlib import Path
 
 from beacon import __version__, wifi
 from beacon.config import Config
+from beacon.control.supervisor import supervise
 from beacon.node import Node
 from beacon.records.keys import KeyPair
-from beacon.supervisor import supervise
 from beacon.trust.certs import read_key, write_key
 
 
