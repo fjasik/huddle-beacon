@@ -8,7 +8,10 @@
 #
 # The service is enabled here but only started by provision.py, once the config is in place. --no-service leaves
 # systemd alone (and disables a service installed before), for running the beacon by hand. --node installs
-# huddle-node instead (beacon/supervisor.py): it runs the beacon, the field Wi-Fi and the UWB anchor and checks them.
+# huddle-node instead (beacon/control/): it runs the beacon, the field Wi-Fi and the UWB anchor and checks them.
+#
+# Offline: the Python packages it needs come as wheels next to install.sh (provision.py builds them for the Pi on the
+# PC), and so does chrony (a .deb), so a Pi on the field network, with no internet, installs everything.
 #
 # Bluetooth (phones over BLE): the service user joins the bluetooth group (to register with BlueZ), and BlueZ gets
 # EATT off (Channels = 1: with EATT, clients missed notifications), Experimental on (so it honours the advert
@@ -38,7 +41,16 @@ install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 750 "$DATA"
 # Same version number as before, so force the new code (and its metadata) in first, then add what it needs (nothing
 # new needs no internet: a wheel is not built here, which matters on the field network).
 "$APP/venv/bin/pip" install --quiet --force-reinstall --no-deps "$PACKAGE"
-"$APP/venv/bin/pip" install --quiet "huddle-beacon[ble] @ file://$PACKAGE"
+if [ "$(find "$HERE" -maxdepth 1 -name '*.whl' | wc -l)" -gt 1 ]; then   # the dependencies came along: no internet needed
+    "$APP/venv/bin/pip" install --quiet --no-index --find-links "$HERE" "huddle-beacon[ble] @ file://$PACKAGE"
+else
+    "$APP/venv/bin/pip" install --quiet "huddle-beacon[ble] @ file://$PACKAGE"
+fi
+
+# chrony keeps the nodes' clocks in line (huddle-node configures it). It replaces systemd-timesyncd.
+if ! dpkg -s chrony >/dev/null 2>&1 && compgen -G "$HERE/chrony_*.deb" >/dev/null; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-download "$HERE"/chrony_*.deb
+fi
 
 BLUEZ=/etc/bluetooth/main.conf
 if [ -f "$BLUEZ" ]; then

@@ -15,7 +15,7 @@ dependencies = [
     "cryptography>=42",
     "zeroconf>=0.132",
     "pydantic>=2.6,<3",
-    "aiohttp-pydantic>=3.0,<4",
+    "aiohttp-pydantic>=2.6,<3",  # 3.x needs Python 3.12; the Pis run 3.11
 ]
 
 [project.optional-dependencies]
@@ -27,6 +27,7 @@ dev = [
     "pytest-asyncio>=0.23",
     "ruff>=0.6",
     "mypy>=1.11",
+    "openapi-spec-validator>=0.7",
 ]
 
 [tool.setuptools.packages.find]

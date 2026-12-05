@@ -18,9 +18,10 @@ from aiohttp_pydantic import PydanticView, oas
 from aiohttp_pydantic.oas.typing import r200, r400, r403, r429, r502
 
 from beacon.config import check_pin
-from beacon.control.models import LogPart, Logs, Overview, PanelAction, Result, SetClock
+from beacon.control.models import LogPart, Logs, Overview, PanelAction, Result, SetClock, register_oas
 
 SPEC_VERSION = "1"
+register_oas()
 PIN_TRIES = 5
 PIN_WINDOW_S = 60.0
 

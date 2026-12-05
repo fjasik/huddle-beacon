@@ -16,10 +16,11 @@ from aiohttp import web
 from aiohttp_pydantic import PydanticView
 from aiohttp_pydantic.oas.typing import r200, r400, r403
 
-from beacon.control.models import ActionRequest, LogPart, Logs, Result, Telemetry
+from beacon.control.models import ActionRequest, LogPart, Logs, Result, Telemetry, register_oas
 from beacon.trust.certs import CertError, PeerIdentity, Role, identity_of
 
 log = logging.getLogger("huddle-node")
+register_oas()
 
 
 class NodeControl(Protocol):

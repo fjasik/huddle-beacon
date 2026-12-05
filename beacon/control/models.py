@@ -179,3 +179,41 @@ class SetClock(BaseModel):
 class Result(BaseModel):
     ok: bool
     detail: str
+
+
+def schema_to_oas_3_0(schema: Any) -> None:
+    """Pydantic's JSON schema in OpenAPI 3.0's dialect, in place. Replaces aiohttp-pydantic 2.x's own, which fails on
+    an optional nested model (`wifi: WifiLink | None` is `anyOf: [{$ref}, {type: null}]`) and drops the items of an
+    optional list. Registered through the library's hook (`add_or_replace_translater`) by node_api and panel."""
+    if not isinstance(schema, dict):
+        return
+    for key in ("properties", "$defs"):
+        for sub in (schema.get(key) or {}).values():
+            schema_to_oas_3_0(sub)
+    for key in ("items", "additionalProperties"):
+        schema_to_oas_3_0(schema.get(key))
+    if (any_of := schema.get("anyOf")) is not None:
+        for element in any_of:
+            schema_to_oas_3_0(element)
+        rest = [e for e in any_of if e.get("type") != "null"]
+        if len(rest) < len(any_of):
+            schema["nullable"] = True
+            if schema.get("default", ...) is None:
+                del schema["default"]
+            if len(rest) == 1:
+                del schema["anyOf"]
+                only = rest[0]
+                if "$ref" in only:
+                    schema["allOf"] = [only]  # 3.0 ignores anything next to a $ref
+                else:
+                    schema.update(only)
+            else:
+                schema["anyOf"] = rest
+    if "const" in schema:
+        schema["enum"] = [schema.pop("const")]
+
+
+def register_oas() -> None:
+    from aiohttp_pydantic.oas.pydantic_schema_to_oas import add_or_replace_translater
+
+    add_or_replace_translater("3.0.0", schema_to_oas_3_0)

@@ -105,7 +105,11 @@
             "type": "string"
           },
           "ping": {
-            "$ref": "#/components/schemas/Ping",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Ping"
+              }
+            ],
             "nullable": true
           },
           "reachable": {
@@ -125,7 +129,11 @@
             "type": "number"
           },
           "telemetry": {
-            "$ref": "#/components/schemas/Telemetry",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Telemetry"
+              }
+            ],
             "nullable": true
           }
         },
@@ -492,7 +500,11 @@
             "type": "string"
           },
           "power": {
-            "$ref": "#/components/schemas/Power",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Power"
+              }
+            ],
             "nullable": true
           },
           "uptime_s": {
@@ -521,7 +533,11 @@
             "type": "integer"
           },
           "clock": {
-            "$ref": "#/components/schemas/Clock",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Clock"
+              }
+            ],
             "nullable": true
           },
           "main": {
@@ -550,7 +566,11 @@
             "$ref": "#/components/schemas/System"
           },
           "wifi": {
-            "$ref": "#/components/schemas/WifiLink",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WifiLink"
+              }
+            ],
             "nullable": true
           }
         },
@@ -638,8 +658,7 @@
                 "$ref": "#/components/schemas/PanelAction"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -692,8 +711,7 @@
                 "$ref": "#/components/schemas/SetClock"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {

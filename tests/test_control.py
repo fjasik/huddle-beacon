@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 import socket
 import sys
 import tarfile
@@ -12,6 +13,7 @@ import cbor2
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from openapi_spec_validator import validate
 
 from beacon.config import Config, ControlConfig, check_pin, hash_pin, render
 from beacon.control import system
@@ -562,3 +564,4 @@ def test_the_committed_openapi_specs_match_the_code() -> None:
     for name, text in openapi.rendered().items():
         path = openapi.OUT / name
         assert path.exists() and path.read_text(encoding="utf-8") == text, f"run python tools/openapi.py ({name})"
+        validate(json.loads(text))  # valid OpenAPI 3.0, not just JSON

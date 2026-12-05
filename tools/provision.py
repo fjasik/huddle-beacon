@@ -30,9 +30,10 @@ import shlex
 import socket
 import subprocess
 import sys
+import tomllib
 from pathlib import Path, PurePosixPath
 
-from beacon.config import ports, render
+from beacon.config import hash_pin, ports, render
 from beacon.trust.certs import Role
 from beacon.trust.provision import issue, load_venue
 from beacon.wifi import field_address
@@ -124,6 +125,36 @@ def beacon_config(
     return config
 
 
+WHEELS = ROOT / "data" / "wheels"  # the Pi's dependencies, built for it here (arm64, Python 3.11)
+DEBS = ROOT / "data" / "debs"  # chrony_*.deb, fetched once by a Pi with internet: apt-get download chrony
+PIN_FILE = ROOT / "data" / "control-pin.txt"
+PI_PLATFORMS = ("manylinux_2_17_aarch64", "manylinux2014_aarch64", "manylinux_2_28_aarch64")
+
+
+def control_pin() -> str:
+    """The panel's PIN for actions, made once (6 digits) and kept in data/control-pin.txt. The Pis get only its hash."""
+    if not PIN_FILE.exists():
+        PIN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PIN_FILE.write_text(f"{secrets.randbelow(10**6):06d}\n", encoding="utf-8")
+        print(f"new panel PIN: {PIN_FILE.read_text(encoding='utf-8').strip()} (kept in {PIN_FILE})")
+    return PIN_FILE.read_text(encoding="utf-8").strip()
+
+
+def control_table(main_id: int) -> dict[str, object]:
+    return {"main_id": main_id, "pin_hash": hash_pin(control_pin())}
+
+
+def build_wheelhouse() -> list[Path]:
+    """Every dependency (with [ble]) as a wheel for the Pi, so it installs with no internet."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    needs = [*project["dependencies"], *project["optional-dependencies"]["ble"]]
+    platforms = [arg for p in PI_PLATFORMS for arg in ("--platform", p)]
+    download = [sys.executable, "-m", "pip", "download", "--quiet", "--only-binary=:all:", *platforms]
+    download += ["--python-version", "3.11", "--implementation", "cp", "--abi", "cp311", "-d", str(WHEELS), *needs]
+    subprocess.run(download, check=True)
+    return sorted(WHEELS.glob("*.whl"))
+
+
 def build_package(out_dir: Path) -> Path:
     """The committed code as a wheel, built here: the Pi installs it without building anything, so with no internet
     too (a beacon on the field network has none). Uncommitted changes are left out."""
@@ -145,7 +176,8 @@ def install(pi: Pi, staging: Path, flag: str) -> None:
     package = build_package(staging)
     pi.run(f"rm -rf {UPLOAD} && mkdir -p {UPLOAD}")
     units = [DEPLOY / f"{unit}.service" for unit in (SERVICE, NODE)]
-    pi.copy([package, DEPLOY / "install.sh", *units], UPLOAD)
+    extras = [*build_wheelhouse(), *sorted(DEBS.glob("chrony_*.deb"))]
+    pi.copy([package, DEPLOY / "install.sh", *units, *extras], UPLOAD)
     pi.run(f"sudo -n bash {UPLOAD}/install.sh {UPLOAD}/{package.name} {flag}".rstrip())
 
 
@@ -166,7 +198,13 @@ def main() -> None:
     parser.add_argument("--ble", action="store_true", help="phones over Bluetooth LE (L2CAP) as well as WebSocket")
     parser.add_argument("--wifi", choices=["ap", "client"], help="host (ap) or join (client) the field network")
     parser.add_argument("--venue-dir", type=Path, default=ROOT / "data" / "local" / "venue")
-    parser.add_argument("--days", type=int, default=30, help="certificates expire after this many days")
+    parser.add_argument("--days", type=int, default=182, help="certificates expire after this many days")
+    parser.add_argument("--main", type=int, default=1, help="the main node's beacon ID (collects, serves the panel)")
+    parser.add_argument(
+        "--code-only",
+        action="store_true",
+        help="upgrade the code (and add a missing [control] table); keys, certificates and config stay",
+    )
     parser.add_argument("--install", action="store_true", help="install or upgrade the code first")
     parser.add_argument(
         "--skip-service-setup", action="store_true", help="no systemd service: prints the command to run it by hand"
@@ -182,6 +220,14 @@ def main() -> None:
     pi = Pi(args.host, args.dry_run)
     print(f"beacon-{args.id} of venue {venue.venue_id} on {args.host} ({address})")
 
+    if args.code_only:
+        install(pi, staging, "--node")
+        control = shlex.quote(render({"control": control_table(args.main)}))
+        toml = f"{CONF}/beacon.toml"
+        pi.run(f"grep -q '^\\[control\\]' {toml} || printf '%s' {control} | sudo -n tee -a {toml} >/dev/null")
+        pi.run(f"sudo -n systemctl restart {NODE} && sleep 5 && systemctl is-active {NODE}")
+        return
+
     if args.install:
         install(pi, staging, "--no-service" if args.skip_service_setup else "--node" if args.node else "")
 
@@ -195,6 +241,8 @@ def main() -> None:
     (staging / "venue-ca.crt").write_bytes(venue.ca_file.read_bytes())
     (staging / "venue.pub").write_bytes(venue.pub_file.read_bytes())
     config = beacon_config(args.id, venue.venue_id, address, args.peer, args.mdns, args.ble, args.wifi or "")
+    if args.node:
+        config["control"] = control_table(args.main)
     (staging / "beacon.toml").write_text(render(config), encoding="utf-8", newline="\n")
     pi_files = list(PI_FILES)
     if args.wifi:
@@ -209,7 +257,7 @@ def main() -> None:
     status_url = f"http://127.0.0.1:{config['dev_port']}/status"
     if args.node:
         pi.run(f"sudo -n systemctl restart {NODE}")
-        node_url = f"http://127.0.0.1:{config.get('status_port', 8500)}/status"
+        node_url = "http://127.0.0.1:8500/api/overview"
         pi.run(f"sleep 5; systemctl is-active {NODE} && curl -fsS {shlex.quote(node_url)}")
     elif args.skip_service_setup:
         print(f"no service; run it in a terminal on the Pi (Ctrl+C stops it):\n  {MANUAL_RUN}")
