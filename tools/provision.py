@@ -4,6 +4,7 @@
     python tools/provision.py 3 qorvo-pi-3 --dry-run        # print every command; nothing runs on the Pi
     python tools/provision.py 3 qorvo-pi-3                  # new certificates and config only (code already there)
     python tools/provision.py 3 qorvo-pi-3 --install --skip-service-setup   # no systemd service; run it by hand
+    python tools/provision.py 3 qorvo-pi-3 --install --node  # huddle-node: beacon, Wi-Fi, anchor, checked (port 8500)
     python tools/provision.py 3 qorvo-pi-3 --ble            # phones over Bluetooth LE too
     python tools/provision.py 1 qorvo-pi-1 --wifi ap        # host the field network (others: --wifi client)
 
@@ -41,6 +42,7 @@ DEPLOY = ROOT / "deploy"
 STAGING = ROOT / "data" / "provision"
 
 SERVICE = "huddle-beacon"
+NODE = "huddle-node"
 APP = PurePosixPath("/opt/huddle-beacon")
 CONF = PurePosixPath("/etc/huddle-beacon")
 DATA = PurePosixPath("/var/lib/huddle-beacon")
@@ -138,11 +140,13 @@ def build_package(out_dir: Path) -> Path:
     return next(out_dir.glob("*.whl"))
 
 
-def install(pi: Pi, staging: Path, service: bool) -> None:
+def install(pi: Pi, staging: Path, flag: str) -> None:
+    """flag: "" (the huddle-beacon service), "--node" (huddle-node) or "--no-service"."""
     package = build_package(staging)
     pi.run(f"rm -rf {UPLOAD} && mkdir -p {UPLOAD}")
-    pi.copy([package, DEPLOY / "install.sh", DEPLOY / f"{SERVICE}.service"], UPLOAD)
-    pi.run(f"sudo -n bash {UPLOAD}/install.sh {UPLOAD}/{package.name}" + ("" if service else " --no-service"))
+    units = [DEPLOY / f"{unit}.service" for unit in (SERVICE, NODE)]
+    pi.copy([package, DEPLOY / "install.sh", *units], UPLOAD)
+    pi.run(f"sudo -n bash {UPLOAD}/install.sh {UPLOAD}/{package.name} {flag}".rstrip())
 
 
 def make_key(pi: Pi) -> str:
@@ -167,6 +171,7 @@ def main() -> None:
     parser.add_argument(
         "--skip-service-setup", action="store_true", help="no systemd service: prints the command to run it by hand"
     )
+    parser.add_argument("--node", action="store_true", help="run it under huddle-node (with --wifi and [uwb] parts)")
     parser.add_argument("--dry-run", action="store_true", help="print the commands, run nothing on the Pi")
     args = parser.parse_args()
 
@@ -178,7 +183,7 @@ def main() -> None:
     print(f"beacon-{args.id} of venue {venue.venue_id} on {args.host} ({address})")
 
     if args.install:
-        install(pi, staging, service=not args.skip_service_setup)
+        install(pi, staging, "--no-service" if args.skip_service_setup else "--node" if args.node else "")
 
     pub = make_key(pi)
     if pub:
@@ -202,7 +207,11 @@ def main() -> None:
     files = " ".join(str(UPLOAD / name) for name in pi_files)
     pi.run(f"sudo -n install -o root -g {SERVICE} -m 640 {files} {CONF}/ && rm -rf {UPLOAD}")
     status_url = f"http://127.0.0.1:{config['dev_port']}/status"
-    if args.skip_service_setup:
+    if args.node:
+        pi.run(f"sudo -n systemctl restart {NODE}")
+        node_url = f"http://127.0.0.1:{config.get('status_port', 8500)}/status"
+        pi.run(f"sleep 5; systemctl is-active {NODE} && curl -fsS {shlex.quote(node_url)}")
+    elif args.skip_service_setup:
         print(f"no service; run it in a terminal on the Pi (Ctrl+C stops it):\n  {MANUAL_RUN}")
         print(f"then, on the Pi: curl -s {status_url}")
     else:

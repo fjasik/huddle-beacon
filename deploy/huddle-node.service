@@ -1,0 +1,14 @@
+[Unit]
+Description=Huddle node: Bluetooth, field Wi-Fi, beacon and UWB anchor, checked every minute
+Wants=bluetooth.service
+After=NetworkManager.service bluetooth.service
+
+[Service]
+# Root: it changes the network and the radios, and starts the beacon and the anchor as their own users.
+ExecStart=/opt/huddle-beacon/venv/bin/python -m beacon supervise --config /etc/huddle-beacon/beacon.toml
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

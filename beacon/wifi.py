@@ -113,6 +113,7 @@ def _run(command: list[str]) -> str:
 def apply(wifi: WifiConfig, trial_s: int | None = None, run: Run = _run, root: Path = Path("/")) -> list[str]:
     """Set the Wi-Fi country, write the profile and bring it up. Returns what it did, for the log. Needs root."""
     done: list[str] = []
+    changed = False
     if run(["raspi-config", "nonint", "get_wifi_country"]) != wifi.country:
         run(["raspi-config", "nonint", "do_wifi_country", wifi.country])
         done.append(f"Wi-Fi country set to {wifi.country}")
@@ -124,6 +125,7 @@ def apply(wifi: WifiConfig, trial_s: int | None = None, run: Run = _run, root: P
         path.chmod(0o600)
         path.write_text(text, encoding="utf-8")
         run(["nmcli", "connection", "reload"])
+        changed = True
         done.append(f"profile {PROFILE} written ({wifi.role.value}, {wifi.address})")
     if trial_s:
         confirm(run)  # an earlier trial's undo, if any, makes way for this one
@@ -132,6 +134,9 @@ def apply(wifi: WifiConfig, trial_s: int | None = None, run: Run = _run, root: P
             ["systemd-run", f"--unit={REVERT_UNIT}", f"--on-active={trial_s}", "nmcli", "connection", "delete", PROFILE]
         )
         done.append(f"undone in {trial_s} s unless confirmed (beacon wifi --confirm)")
+    if not changed and on_field(wifi, run):
+        done.append(f"already on {PROFILE}")  # bringing it up again would drop the others for a moment
+        return done
     # A client already on another network stays there until told: NetworkManager does not roam to a better profile.
     run(["nmcli", "connection", "up", PROFILE])
     done.append(f"{PROFILE} up")

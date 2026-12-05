@@ -23,11 +23,20 @@ gossip_interval_s = 1.5
 gossip_fanout = 2
 roster_interval_s = 600
 
+status_port = 8500                          # huddle-node's status page, on every address (beacon/supervisor.py)
+check_interval_s = 60                       # how often huddle-node checks each part
+
 [wifi]                                      # optional: the field network (beacon/wifi.py)
 role = "client"                             # "ap" on the beacon that hosts it
 ssid = "huddle field"
 psk_file = "wifi.psk"                       # its password
 country = "ES"
+
+[uwb]                                       # optional: the UWB anchor huddle-node runs (beacon/uwb.py)
+enabled = false
+mac = "00:a1"
+initiator = true
+responders = ["a3", "a4"]
 """
 
 from __future__ import annotations
@@ -38,6 +47,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from beacon.uwb import UwbConfig
 from beacon.wifi import WifiConfig
 
 PEER_PORT_BASE = 8440
@@ -71,6 +81,9 @@ class Config:
     gossip_fanout: int = 2
     roster_interval_s: float = 600.0
     wifi: WifiConfig | None = None
+    uwb: UwbConfig | None = None
+    status_port: int = 8500
+    check_interval_s: float = 60.0
 
     @property
     def name(self) -> str:
@@ -81,6 +94,8 @@ class Config:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
         if "wifi" in raw:
             raw["wifi"] = WifiConfig.from_toml(raw["wifi"], path.parent, raw["beacon_id"])
+        if "uwb" in raw:
+            raw["uwb"] = UwbConfig.from_toml(raw["uwb"])
         for key in PATH_FIELDS:
             value = Path(raw[key])
             raw[key] = value if value.is_absolute() else path.parent / value

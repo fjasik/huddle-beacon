@@ -5,6 +5,7 @@ python -m beacon keygen --out /etc/huddle-beacon/beacon.key   # once per beacon;
 python -m beacon wifi --config beacon.toml [--trial 300]     # as root: join or host the field network ([wifi])
 python -m beacon wifi --confirm                              # keep it (cancel the trial's undo)
 python -m beacon wifi --config beacon.toml --ensure          # move onto it if it is in range (every minute)
+python -m beacon supervise --config beacon.toml              # as root: huddle-node, runs and watches everything
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from beacon import __version__, wifi
 from beacon.config import Config
 from beacon.node import Node
 from beacon.records.keys import KeyPair
+from beacon.supervisor import supervise
 from beacon.trust.certs import read_key, write_key
 
 
@@ -74,10 +76,17 @@ def main() -> None:
     field.add_argument("--trial", type=int, metavar="S", help="undo it after S seconds unless confirmed")
     field.add_argument("--confirm", action="store_true", help="keep the change: cancel a trial's undo")
     field.add_argument("--ensure", action="store_true", help="move onto the field network if it is in range")
+    node = commands.add_parser("supervise", help="huddle-node: run and watch Bluetooth, Wi-Fi, beacon, anchor")
+    node.add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
 
     if args.command == "keygen":
         print(keygen(args.out))
+        return
+    if args.command == "supervise":
+        logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")  # journald adds times
+        with contextlib.suppress(KeyboardInterrupt):
+            asyncio.run(supervise(args.config))
         return
     if args.command == "wifi":
         _wifi(args.config, args.trial, args.confirm, args.ensure)

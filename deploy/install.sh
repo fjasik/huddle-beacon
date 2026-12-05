@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Installs or upgrades huddle-beacon on a Raspberry Pi (Bookworm, Python 3.11+). Run as root, from the folder that
-# tools/provision.py copied over:  sudo bash install.sh huddle_beacon-<version>-py3-none-any.whl [--no-service]
+# tools/provision.py copied over:  sudo bash install.sh huddle_beacon-<version>-py3-none-any.whl [--no-service | --node]
 #
 #   /opt/huddle-beacon/venv     the code, in its own Python environment
 #   /etc/huddle-beacon/         config, certificates and the beacon's key (provision.py fills it)
 #   /var/lib/huddle-beacon/     the database
 #
 # The service is enabled here but only started by provision.py, once the config is in place. --no-service leaves
-# systemd alone (and disables a service installed before), for running the beacon by hand.
+# systemd alone (and disables a service installed before), for running the beacon by hand. --node installs
+# huddle-node instead (beacon/supervisor.py): it runs the beacon, the field Wi-Fi and the UWB anchor and checks them.
 #
 # Bluetooth (phones over BLE): the service user joins the bluetooth group (to register with BlueZ), and BlueZ gets
 # EATT off (Channels = 1: with EATT, clients missed notifications), Experimental on (so it honours the advert
@@ -16,7 +17,11 @@
 set -euo pipefail
 
 PACKAGE=$(realpath "${1:?usage: install.sh <huddle-beacon wheel> [--no-service]}")
-WITH_SERVICE=$([ "${2:-}" = "--no-service" ] && echo no || echo yes)
+case "${2:-}" in
+    --no-service) SERVICE=none ;;
+    --node) SERVICE=huddle-node ;;
+    *) SERVICE=huddle-beacon ;;
+esac
 HERE=$(dirname "$(realpath "$0")")
 APP=/opt/huddle-beacon
 CONF=/etc/huddle-beacon
@@ -57,11 +62,13 @@ if [ -f "$BLUEZ" ]; then
     bluetoothctl power on >/dev/null || true
 fi
 
-if [ "$WITH_SERVICE" = yes ]; then
-    install -m 644 "$HERE/huddle-beacon.service" /etc/systemd/system/huddle-beacon.service
-    systemctl daemon-reload
-    systemctl enable huddle-beacon.service
-elif [ -f /etc/systemd/system/huddle-beacon.service ]; then
-    systemctl disable --now huddle-beacon.service
-fi
+for unit in huddle-beacon huddle-node; do   # at most one of them: huddle-node runs the beacon itself
+    if [ "$unit" = "$SERVICE" ]; then
+        install -m 644 "$HERE/$unit.service" "/etc/systemd/system/$unit.service"
+        systemctl daemon-reload
+        systemctl enable "$unit.service"
+    elif [ -f "/etc/systemd/system/$unit.service" ]; then
+        systemctl disable --now "$unit.service"
+    fi
+done
 echo "installed: $("$APP/venv/bin/python" -m beacon --version)"
