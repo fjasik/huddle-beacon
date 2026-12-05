@@ -5,6 +5,7 @@
     python tools/provision.py 3 qorvo-pi-3                  # new certificates and config only (code already there)
     python tools/provision.py 3 qorvo-pi-3 --install --skip-service-setup   # no systemd service; run it by hand
     python tools/provision.py 3 qorvo-pi-3 --ble            # phones over Bluetooth LE too
+    python tools/provision.py 1 qorvo-pi-1 --wifi ap        # host the field network (others: --wifi client)
 
 1. --install: copy the committed code (git archive HEAD) and deploy/ to the Pi and run deploy/install.sh.
 2. Make the beacon's key on the Pi. Only its public half comes back; the key never leaves the Pi.
@@ -13,6 +14,9 @@
 5. Copy certificates, config and the venue's public files to /etc/huddle-beacon, restart the service, show /status
    (with --skip-service-setup: print the command that runs the beacon in a terminal instead).
 
+--wifi: the beacon gets a [wifi] table and the field network's password (made once, kept in data/field-wifi.psk), and
+advertises its field address (10.42.0.N). Bring the network up on the Pi with `beacon wifi` (see beacon/wifi.py).
+
 What goes to the Pi is also kept in data/provision/beacon-N/. Needs key login over SSH and sudo without a password
 (the Pi OS default for the first user).
 """
@@ -20,6 +24,7 @@ What goes to the Pi is also kept in data/provision/beacon-N/. Needs key login ov
 from __future__ import annotations
 
 import argparse
+import secrets
 import shlex
 import socket
 import subprocess
@@ -29,6 +34,7 @@ from pathlib import Path, PurePosixPath
 from beacon.config import ports, render
 from beacon.trust.certs import Role
 from beacon.trust.provision import issue, load_venue
+from beacon.wifi import field_address
 
 ROOT = Path(__file__).resolve().parent.parent
 DEPLOY = ROOT / "deploy"
@@ -43,6 +49,19 @@ UPLOAD = PurePosixPath("/tmp/huddle-provision")
 PACKAGE = "huddle-beacon.tar.gz"
 MANUAL_RUN = f"sudo -u {SERVICE} {PYTHON} -m beacon run --config {CONF / 'beacon.toml'}"
 PI_FILES = ("beacon.toml", "beacon.crt", "beacon.cert", "venue-ca.crt", "venue.pub")
+FIELD_SSID = "huddle field"
+FIELD_PSK = ROOT / "data" / "field-wifi.psk"
+PSK_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+"""no 0/o, 1/l/i: it is typed on a phone"""
+
+
+def field_psk(path: Path = FIELD_PSK) -> str:
+    """The field network's password: made once ("pingwin-" and 12 random characters, about 59 bits), then reused."""
+    if not path.exists():
+        groups = ("".join(secrets.choice(PSK_ALPHABET) for _ in range(4)) for _ in range(3))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("pingwin-" + "-".join(groups) + "\n", encoding="utf-8")
+    return path.read_text(encoding="utf-8").strip()
 
 
 class Pi:
@@ -77,10 +96,12 @@ def address_of(host: str) -> str:
 
 
 def beacon_config(
-    beacon_id: int, venue_id: int, address: str, peers: list[str], mdns: bool, ble: bool = False
+    beacon_id: int, venue_id: int, address: str, peers: list[str], mdns: bool, ble: bool = False, wifi: str = ""
 ) -> dict[str, object]:
     beacon_ports = ports(beacon_id)
-    return {
+    if wifi:
+        address = field_address(beacon_id)
+    config: dict[str, object] = {
         "beacon_id": beacon_id,
         "venue_id": venue_id,
         **beacon_ports,
@@ -97,6 +118,9 @@ def beacon_config(
         "mdns": mdns,
         "ble": ble,
     }
+    if wifi:
+        config["wifi"] = {"role": wifi, "ssid": FIELD_SSID, "psk_file": str(CONF / "wifi.psk"), "country": "ES"}
+    return config
 
 
 def build_package(out: Path) -> None:
@@ -131,6 +155,7 @@ def main() -> None:
     parser.add_argument("--peer", action="append", default=[], help="peer URL to start from, e.g. https://IP:8441")
     parser.add_argument("--mdns", action="store_true", help="also find other beacons by mDNS")
     parser.add_argument("--ble", action="store_true", help="phones over Bluetooth LE (L2CAP) as well as WebSocket")
+    parser.add_argument("--wifi", choices=["ap", "client"], help="host (ap) or join (client) the field network")
     parser.add_argument("--venue-dir", type=Path, default=ROOT / "data" / "local" / "venue")
     parser.add_argument("--days", type=int, default=30, help="certificates expire after this many days")
     parser.add_argument("--install", action="store_true", help="install or upgrade the code first")
@@ -152,19 +177,24 @@ def main() -> None:
 
     pub = make_key(pi)
     if pub:
-        issue(venue, Role.BEACON, args.id, bytes.fromhex(pub), staging, [address], args.days)
+        hosts = [address, field_address(args.id)] if args.wifi else [address]
+        issue(venue, Role.BEACON, args.id, bytes.fromhex(pub), staging, hosts, args.days)
         print(f"issued beacon-{args.id} for key {pub}")
     else:
         print(f"(dry run: certificates would be issued here for the key the Pi prints, for {address})")
     (staging / "venue-ca.crt").write_bytes(venue.ca_file.read_bytes())
     (staging / "venue.pub").write_bytes(venue.pub_file.read_bytes())
-    config = beacon_config(args.id, venue.venue_id, address, args.peer, args.mdns, args.ble)
+    config = beacon_config(args.id, venue.venue_id, address, args.peer, args.mdns, args.ble, args.wifi or "")
     (staging / "beacon.toml").write_text(render(config), encoding="utf-8", newline="\n")
+    pi_files = list(PI_FILES)
+    if args.wifi:
+        (staging / "wifi.psk").write_text(field_psk() + "\n", encoding="utf-8", newline="\n")
+        pi_files.append("wifi.psk")
     print(f"staged in {staging}")
 
     pi.run(f"rm -rf {UPLOAD} && mkdir -p {UPLOAD}")
-    pi.copy([staging / name for name in PI_FILES], UPLOAD)
-    files = " ".join(str(UPLOAD / name) for name in PI_FILES)
+    pi.copy([staging / name for name in pi_files], UPLOAD)
+    files = " ".join(str(UPLOAD / name) for name in pi_files)
     pi.run(f"sudo -n install -o root -g {SERVICE} -m 640 {files} {CONF}/ && rm -rf {UPLOAD}")
     status_url = f"http://127.0.0.1:{config['dev_port']}/status"
     if args.skip_service_setup:

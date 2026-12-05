@@ -22,6 +22,12 @@ mdns = false
 gossip_interval_s = 1.5
 gossip_fanout = 2
 roster_interval_s = 600
+
+[wifi]                                      # optional: the field network (beacon/wifi.py)
+role = "client"                             # "ap" on the beacon that hosts it
+ssid = "huddle field"
+psk_file = "wifi.psk"                       # its password
+country = "ES"
 """
 
 from __future__ import annotations
@@ -31,6 +37,8 @@ import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from beacon.wifi import WifiConfig
 
 PEER_PORT_BASE = 8440
 DEV_PORT_BASE = 8540
@@ -62,6 +70,7 @@ class Config:
     gossip_interval_s: float = 1.5
     gossip_fanout: int = 2
     roster_interval_s: float = 600.0
+    wifi: WifiConfig | None = None
 
     @property
     def name(self) -> str:
@@ -70,6 +79,8 @@ class Config:
     @classmethod
     def load(cls, path: Path) -> Config:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        if "wifi" in raw:
+            raw["wifi"] = WifiConfig.from_toml(raw["wifi"], path.parent, raw["beacon_id"])
         for key in PATH_FIELDS:
             value = Path(raw[key])
             raw[key] = value if value.is_absolute() else path.parent / value
@@ -99,5 +110,8 @@ def _toml_value(value: object) -> str:
 
 
 def render(values: Mapping[str, object]) -> str:
-    """A config file with these settings, in the order given (the reverse of `Config.load`)."""
-    return "".join(f"{key} = {_toml_value(value)}\n" for key, value in values.items())
+    """A config file with these settings, in the order given (the reverse of `Config.load`). A mapping (such as
+    `wifi`) is a table, written after the plain settings."""
+    plain = "".join(f"{k} = {_toml_value(v)}\n" for k, v in values.items() if not isinstance(v, Mapping))
+    tables = "".join(f"\n[{k}]\n{render(v)}" for k, v in values.items() if isinstance(v, Mapping))
+    return plain + tables

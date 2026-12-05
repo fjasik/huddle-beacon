@@ -2,6 +2,8 @@
 
 python -m beacon run --config node1.toml
 python -m beacon keygen --out /etc/huddle-beacon/beacon.key   # once per beacon; prints the public key (hex)
+python -m beacon wifi --config beacon.toml [--trial 300]     # as root: join or host the field network ([wifi])
+python -m beacon wifi --confirm                              # keep it (cancel the trial's undo)
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ import logging
 import signal
 from pathlib import Path
 
-from beacon import __version__
+from beacon import __version__, wifi
 from beacon.config import Config
 from beacon.node import Node
 from beacon.records.keys import KeyPair
@@ -41,6 +43,19 @@ def keygen(path: Path) -> str:
     return key.pub.hex()
 
 
+def _wifi(path: Path | None, trial_s: int | None, keep: bool) -> None:
+    if keep:
+        print("kept" if wifi.confirm() else "nothing to confirm (no trial pending)")
+        return
+    if path is None:
+        raise SystemExit("wifi: give --config (or --confirm)")
+    config = Config.load(path)
+    if config.wifi is None:
+        raise SystemExit(f"wifi: {path} has no [wifi] table")
+    for line in wifi.apply(config.wifi, trial_s):
+        print(line)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="beacon", description="Huddle beacon")
     parser.add_argument("--version", action="version", version=f"huddle-beacon {__version__}")
@@ -50,10 +65,17 @@ def main() -> None:
     run.add_argument("-v", "--verbose", action="store_true")
     make_key = commands.add_parser("keygen", help="make this beacon's key (once); prints its public key")
     make_key.add_argument("--out", type=Path, required=True)
+    field = commands.add_parser("wifi", help="join or host the field network (as root)")
+    field.add_argument("--config", type=Path)
+    field.add_argument("--trial", type=int, metavar="S", help="undo it after S seconds unless confirmed")
+    field.add_argument("--confirm", action="store_true", help="keep the change: cancel a trial's undo")
     args = parser.parse_args()
 
     if args.command == "keygen":
         print(keygen(args.out))
+        return
+    if args.command == "wifi":
+        _wifi(args.config, args.trial, args.confirm)
         return
 
     config = Config.load(args.config)
