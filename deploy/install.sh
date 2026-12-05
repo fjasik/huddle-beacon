@@ -49,7 +49,10 @@ fi
 
 # chrony keeps the nodes' clocks in line (huddle-node configures it). It replaces systemd-timesyncd.
 if ! dpkg -s chrony >/dev/null 2>&1 && compgen -G "$HERE/chrony_*.deb" >/dev/null; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-download "$HERE"/chrony_*.deb
+    # dpkg, not apt: apt with --no-download refuses local files. chrony needs nothing a Pi lacks (checked with
+    # apt-get install --simulate), but it conflicts with systemd-timesyncd, which goes first.
+    dpkg --purge systemd-timesyncd >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive dpkg -i "$HERE"/chrony_*.deb
 fi
 
 BLUEZ=/etc/bluetooth/main.conf

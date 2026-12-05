@@ -35,6 +35,7 @@ from beacon.control.models import (
     Telemetry,
 )
 from beacon.net.client import _server_identity
+from beacon.wifi import SUBNET
 
 log = logging.getLogger("huddle-node")
 
@@ -59,17 +60,20 @@ class Target:
 def targets_from(
     roster: list[dict[str, Any]], self_id: int, port_of: Callable[[int], int] = node_api_port
 ) -> list[Target]:
-    """The other nodes, from the beacon's roster: [{"beacon": "beacon-2", "url": "https://10.42.0.2:8442"}, ...]."""
-    found = []
+    """The other nodes, from the beacon's roster: [{"beacon": "beacon-2", "url": "https://10.42.0.2:8442"}, ...].
+    A beacon listed at several addresses (field network and home network) is reached at its field one."""
+    found: dict[int, Target] = {}
     for entry in roster:
         name, url = str(entry.get("beacon", "")), str(entry.get("url", ""))
         if not name.startswith("beacon-") or not url:
             continue
         beacon_id = int(name.removeprefix("beacon-"))
         host = urlsplit(url).hostname
-        if beacon_id != self_id and host:
-            found.append(Target(beacon_id, host, port_of(beacon_id)))
-    return sorted(found, key=lambda t: t.beacon_id)
+        if beacon_id == self_id or not host:
+            continue
+        if beacon_id not in found or host.startswith(f"{SUBNET}."):
+            found[beacon_id] = Target(beacon_id, host, port_of(beacon_id))
+    return [found[k] for k in sorted(found)]
 
 
 class NodeRefused(Exception):

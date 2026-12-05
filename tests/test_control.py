@@ -300,7 +300,10 @@ def test_ping_summary_gives_loss_and_round_trips() -> None:
 
 
 def test_the_collector_finds_the_other_nodes_in_the_roster() -> None:
-    targets = targets_from(_status()["roster"], self_id=1)
+    roster = _status()["roster"]
+    roster.insert(1, {"beacon": "beacon-2", "url": "https://192.168.0.68:8442"})  # also on the home network
+    roster.append({"beacon": "beacon-3", "url": "https://192.168.0.69:8443"})
+    targets = targets_from(roster, self_id=1)
     assert [(t.name, t.url) for t in targets] == [
         ("beacon-2", "https://10.42.0.2:8452"),
         ("beacon-3", "https://10.42.0.3:8453"),

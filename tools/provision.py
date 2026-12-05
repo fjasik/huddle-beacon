@@ -224,7 +224,7 @@ def main() -> None:
         install(pi, staging, "--node")
         control = shlex.quote(render({"control": control_table(args.main)}))
         toml = f"{CONF}/beacon.toml"
-        pi.run(f"grep -q '^\\[control\\]' {toml} || printf '%s' {control} | sudo -n tee -a {toml} >/dev/null")
+        pi.run(f"sudo -n grep -q '^\\[control\\]' {toml} || printf '%s' {control} | sudo -n tee -a {toml} >/dev/null")
         pi.run(f"sudo -n systemctl restart {NODE} && sleep 5 && systemctl is-active {NODE}")
         return
 
