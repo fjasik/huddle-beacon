@@ -21,7 +21,7 @@ from beacon.control.collector import Collector, targets_from
 from beacon.control.models import ActionRequest, LogPart, PanelAction, Ping, Result, Telemetry
 from beacon.control.node_api import build_node_api
 from beacon.control.panel import PinGuard, build_panel
-from beacon.control.parts import Anchor, Beacon, Bluetooth, Certificate, Health, Part, Process
+from beacon.control.parts import Anchor, Beacon, Bluetooth, Certificate, Health, Part, Process, TimeSync
 from beacon.control.supervisor import Supervisor
 from beacon.trust.certs import PeerIdentity, Role, tls_context
 from beacon.trust.provision import provision
@@ -568,3 +568,9 @@ def test_the_committed_openapi_specs_match_the_code() -> None:
         path = openapi.OUT / name
         assert path.exists() and path.read_text(encoding="utf-8") == text, f"run python tools/openapi.py ({name})"
         validate(json.loads(text))  # valid OpenAPI 3.0, not just JSON
+
+
+def test_the_chrony_config_has_no_comment_after_a_directive(tmp_path: Path) -> None:
+    for main in (True, False):
+        text = TimeSync(main, "10.42.0.1", "10.42.0.0/24", conf=tmp_path / "huddle.conf").text
+        assert all("#" not in line for line in text.splitlines() if not line.startswith("#"))

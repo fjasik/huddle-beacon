@@ -397,10 +397,12 @@ class TimeSync(Part):
         self.main = main
         self.conf = conf
         if main:
-            lines = [
+            lines = [  # chrony takes no comment after a directive: they go on their own lines
                 f"allow {subnet}",
-                "local stratum 8  # serve time even with no internet (its own clock)",
-                "makestep 1 -1  # a clock set from the panel jumps at once",
+                "# serve time even with no internet (its own clock)",
+                "local stratum 8",
+                "# a clock set from the panel jumps at once",
+                "makestep 1 -1",
             ]
         else:
             lines = [f"server {main_address} iburst prefer minpoll 4 maxpoll 6", "makestep 1 -1"]
@@ -420,7 +422,12 @@ class TimeSync(Part):
     async def check(self) -> Health:
         clock = await asyncio.to_thread(system.read_clock)
         if clock is None:
-            return Health(False, "chrony not installed or not answering")
+            if not shutil.which("chronyc"):
+                return Health(False, "chrony is not installed")
+            with contextlib.suppress(subprocess.CalledProcessError):
+                await self.start()  # rewrites the config if it changed
+                await _shell(["systemctl", "restart", "chrony"])
+            return Health(False, "chrony was not answering: restarted")
         data = clock.model_dump()
         if self.main:
             return Health(True, f"serving time; source: {clock.source}", data)
