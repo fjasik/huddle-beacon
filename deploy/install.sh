@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs or upgrades huddle-beacon on a Raspberry Pi (Bookworm, Python 3.11+). Run as root, from the folder that
-# tools/provision.py copied over:  sudo bash install.sh huddle-beacon.tar.gz [--no-service]
+# tools/provision.py copied over:  sudo bash install.sh huddle_beacon-<version>-py3-none-any.whl [--no-service]
 #
 #   /opt/huddle-beacon/venv     the code, in its own Python environment
 #   /etc/huddle-beacon/         config, certificates and the beacon's key (provision.py fills it)
@@ -15,7 +15,7 @@
 # audio services and make it ask to pair). bluetoothd restarts only if its config changed.
 set -euo pipefail
 
-PACKAGE=$(realpath "${1:?usage: install.sh <huddle-beacon.tar.gz> [--no-service]}")
+PACKAGE=$(realpath "${1:?usage: install.sh <huddle-beacon wheel> [--no-service]}")
 WITH_SERVICE=$([ "${2:-}" = "--no-service" ] && echo no || echo yes)
 HERE=$(dirname "$(realpath "$0")")
 APP=/opt/huddle-beacon
@@ -30,7 +30,8 @@ install -d -o root -g "$SERVICE_USER" -m 750 "$CONF"
 install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 750 "$DATA"
 
 [ -x "$APP/venv/bin/python" ] || python3 -m venv "$APP/venv"
-# Same version number as before, so force the new code (and its metadata) in first, then add what it needs.
+# Same version number as before, so force the new code (and its metadata) in first, then add what it needs (nothing
+# new needs no internet: a wheel is not built here, which matters on the field network).
 "$APP/venv/bin/pip" install --quiet --force-reinstall --no-deps "$PACKAGE"
 "$APP/venv/bin/pip" install --quiet "huddle-beacon[ble] @ file://$PACKAGE"
 

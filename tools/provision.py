@@ -46,7 +46,6 @@ CONF = PurePosixPath("/etc/huddle-beacon")
 DATA = PurePosixPath("/var/lib/huddle-beacon")
 PYTHON = APP / "venv" / "bin" / "python"
 UPLOAD = PurePosixPath("/tmp/huddle-provision")
-PACKAGE = "huddle-beacon.tar.gz"
 MANUAL_RUN = f"sudo -u {SERVICE} {PYTHON} -m beacon run --config {CONF / 'beacon.toml'}"
 PI_FILES = ("beacon.toml", "beacon.crt", "beacon.cert", "venue-ca.crt", "venue.pub")
 FIELD_SSID = "huddle field"
@@ -123,21 +122,27 @@ def beacon_config(
     return config
 
 
-def build_package(out: Path) -> None:
-    """The committed code as a source archive pip can install. Uncommitted changes are left out."""
+def build_package(out_dir: Path) -> Path:
+    """The committed code as a wheel, built here: the Pi installs it without building anything, so with no internet
+    too (a beacon on the field network has none). Uncommitted changes are left out."""
     if subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, text=True, capture_output=True).stdout.strip():
         print("note: uncommitted changes are not deployed (git archive HEAD)")
-    subprocess.run(
-        ["git", "archive", "--format=tar.gz", "--prefix=huddle-beacon/", "-o", str(out), "HEAD"], cwd=ROOT, check=True
-    )
+    for old in out_dir.glob("*.whl"):
+        old.unlink()
+    source = out_dir / "huddle-beacon.tar.gz"
+    archive = ["git", "archive", "--format=tar.gz", "--prefix=huddle-beacon/", "-o", str(source), "HEAD"]
+    subprocess.run(archive, cwd=ROOT, check=True)
+    wheel = [sys.executable, "-m", "pip", "wheel", "--quiet", "--no-deps", "--wheel-dir", str(out_dir), str(source)]
+    subprocess.run(wheel, check=True)
+    source.unlink()
+    return next(out_dir.glob("*.whl"))
 
 
 def install(pi: Pi, staging: Path, service: bool) -> None:
-    package = staging / PACKAGE
-    build_package(package)
+    package = build_package(staging)
     pi.run(f"rm -rf {UPLOAD} && mkdir -p {UPLOAD}")
     pi.copy([package, DEPLOY / "install.sh", DEPLOY / f"{SERVICE}.service"], UPLOAD)
-    pi.run(f"sudo -n bash {UPLOAD}/install.sh {UPLOAD}/{PACKAGE}" + ("" if service else " --no-service"))
+    pi.run(f"sudo -n bash {UPLOAD}/install.sh {UPLOAD}/{package.name}" + ("" if service else " --no-service"))
 
 
 def make_key(pi: Pi) -> str:
