@@ -34,6 +34,8 @@ On Linux or the Pi: `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`
 | `844N` | peer API, mutual TLS | other beacons, the operator |
 | `854N` | status page and dev API, plain HTTP, 127.0.0.1 only | you |
 | `864N` | phones, WebSocket (`ws://127.0.0.1:864N/`; emulators use `10.0.2.2`) | the dev CLI, emulators, phones |
+| `845N` | huddle-node's node API, mutual TLS (`docs/openapi/node-api.json`) | the main node, the operator |
+| `8500` | huddle-node's panel, plain HTTP (`docs/openapi/panel.json`); actions need the PIN | a phone on the field network |
 
 ## Try it by hand
 

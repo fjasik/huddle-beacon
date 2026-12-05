@@ -4,19 +4,31 @@ Test venue: Atocha (server venue 5). Run on each Pi (`ssh huddle-field-1`, `hudd
 
 ## huddle-node (starts at boot)
 
-One service runs everything and checks it every minute: Bluetooth on, field Wi-Fi, the beacon, the UWB anchor (only
-with `[uwb] enabled = true` in `/etc/huddle-beacon/beacon.toml`), the certificate's expiry.
+One service runs everything and checks it every minute: Bluetooth on, field Wi-Fi, the clock (chrony), the beacon, the
+UWB anchor (only with `[uwb]` in `/etc/huddle-beacon/beacon.toml`; on or off from the panel), the certificate's expiry.
+Code: `beacon/control/`.
 
 ```bash
 systemctl status huddle-node                     # running?
 sudo systemctl restart huddle-node               # after a config change
 journalctl -u huddle-node -f                     # its log, with the beacon's lines as "beacon | ..."
-curl -s http://127.0.0.1:8500/status             # each part ok or not, and why
+curl -s http://127.0.0.1:8500/api/overview       # everything the panel shows, as JSON
+chronyc sources                                  # the clock: pi-1 serves time, the others follow it
 ```
 
-From a phone on the field network: http://10.42.0.N:8500/ (green or red per part, reloads every 15 s).
-Install or upgrade: `python tools/provision.py N <host> --install --node --wifi ap|client --days 182 ...` (or
-`deploy/install.sh <wheel> --node` on the Pi). Mind `--days`: the default is 30.
+**The panel**, from a phone on the field network: **http://10.42.0.1:8500/** (pi-1, the main node). One card per
+node: each part ok or not, signal to pi-1, ping and packet loss, clock offset, power (under-voltage), CPU, records.
+Logs per node, actions (restart a part, UWB on/off, restart huddle-node, reboot, shut down), "Set clock from this
+phone" and "Download debug bundle" (every node's logs and two hours of stats, .tar.gz). Actions need the PIN
+(`data/control-pin.txt` on the PC; the Pis keep only its hash). Five wrong PINs lock actions for a minute.
+
+How it works: each node serves a node API on port `845N` over mutual TLS with its venue certificate. Only pi-1 (or
+an operator certificate) may act. pi-1 polls the others every 10 s. The specs: `docs/openapi/` (generated:
+`python tools/openapi.py`), or `/oas/spec` on a running panel.
+
+Upgrade the code on a provisioned Pi (keys, certificates and config stay; works with no internet on the Pi, the
+dependencies and chrony travel with it): `python tools/provision.py N huddle-field-N --code-only`.
+Full provisioning: `python tools/provision.py N <host> --install --node --wifi ap|client ...` (certificates: 182 days).
 
 ## BLE mesh beacon by hand
 
