@@ -1,10 +1,27 @@
 # Beacon commands
 
-Test venue: Atocha (server venue 5). Run on each Pi (`ssh qorvo-pi-1`, `-2`, `-3`). Nothing starts at boot yet.
+Test venue: Atocha (server venue 5). Run on each Pi (`ssh huddle-field-1`, `huddle-wired`, `huddle-field-3`).
 
-## BLE mesh beacon
+## huddle-node (starts at boot)
 
-Same on every Pi (each `beacon.toml` has its own name and port).
+One service runs everything and checks it every minute: Bluetooth on, field Wi-Fi, the beacon, the UWB anchor (only
+with `[uwb] enabled = true` in `/etc/huddle-beacon/beacon.toml`), the certificate's expiry.
+
+```bash
+systemctl status huddle-node                     # running?
+sudo systemctl restart huddle-node               # after a config change
+journalctl -u huddle-node -f                     # its log, with the beacon's lines as "beacon | ..."
+curl -s http://127.0.0.1:8500/status             # each part ok or not, and why
+```
+
+From a phone on the field network: http://10.42.0.N:8500/ (green or red per part, reloads every 15 s).
+Install or upgrade: `python tools/provision.py N <host> --install --node --wifi ap|client --days 182 ...` (or
+`deploy/install.sh <wheel> --node` on the Pi). Mind `--days`: the default is 30.
+
+## BLE mesh beacon by hand
+
+Only with huddle-node stopped (`sudo systemctl stop huddle-node`). Same on every Pi (each `beacon.toml` has its own
+name and port).
 
 ```bash
 sudo setsid nohup sudo -u huddle-beacon /opt/huddle-beacon/venv/bin/python -m beacon run \
