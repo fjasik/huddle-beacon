@@ -5,7 +5,7 @@
     mode: "0600"
   when: "'eth0' in ansible_facts.interfaces"
   notify:
-    - Reload the NetworkManager profiles
+    - Reload the home profiles
     - Apply the wired profile
 
 # Edited in place: the home Wi-Fi password stays where Raspberry Pi Imager put it, never in the repo.

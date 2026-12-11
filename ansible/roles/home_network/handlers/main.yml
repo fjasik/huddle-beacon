@@ -1,4 +1,4 @@
-- name: Reload the NetworkManager profiles
+- name: Reload the home profiles
   ansible.builtin.command: nmcli connection reload
   changed_when: true
 

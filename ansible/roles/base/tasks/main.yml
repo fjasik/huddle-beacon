@@ -17,6 +17,12 @@
   when: base_country.stdout != node.wifi.country
   changed_when: true
 
+- name: Make the journald drop-in folder
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    mode: "0755"
+
 - name: Keep the journal where the profile wants it
   ansible.builtin.template:
     src: journald.conf.j2
