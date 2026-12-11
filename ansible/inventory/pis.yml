@@ -4,9 +4,12 @@ huddle:
       hosts:
         qorvo-pi-1:
           node_id: 1
+          home_address: 192.168.0.67
     full:
       hosts:
         qorvo-pi-2:
           node_id: 2
+          home_address: 192.168.0.68
         qorvo-pi-3:
           node_id: 3
+          home_address: 192.168.0.69

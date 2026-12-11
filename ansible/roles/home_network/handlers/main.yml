@@ -1,0 +1,17 @@
+- name: Reload the NetworkManager profiles
+  ansible.builtin.command: nmcli connection reload
+  changed_when: true
+
+# Delayed, like the field profile: the new address drops this SSH session.
+- name: Apply the wired profile
+  ansible.builtin.command: systemd-run --collect --on-active=10 nmcli connection up huddle-home-wired
+  changed_when: true
+
+- name: Apply the home Wi-Fi profile
+  ansible.builtin.command:
+    argv: [systemd-run, --collect, --on-active=10, /bin/sh, -c, "{{ apply }}"]
+  vars:
+    apply: >-
+      for name in {{ home_network_profiles.stdout_lines | map('quote') | join(' ') }}; do
+      nmcli -t -f NAME connection show --active | grep -qxF "$name" && nmcli connection up "$name"; done; true
+  changed_when: true

@@ -26,6 +26,7 @@ def test_the_light_profile_drops_bluetooth_and_the_beacon_and_drives_the_board_o
     config = Config.from_mapping(node("light", 4))
     assert not config.ble.enabled and not config.beacon.enabled
     assert config.uwb.over_usb and config.uwb.role is UwbRole.RESPONDER
+    assert config.model_dump()["uwb"]["over_usb"]  # Ansible reads it from `config show`
 
 
 def test_the_reference_profile_is_the_uwb_initiator_and_time_reference() -> None:

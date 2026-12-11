@@ -10,5 +10,6 @@
     - huddle_beacon
     - bluetooth
     - uwb
-    # Last: moving a node onto the field network can cut this SSH session.
+    # Last: a new address or network can cut this SSH session.
+    - home_network
     - field_wifi

@@ -7,22 +7,22 @@ Host *
     # A freshly flashed Zero is new; a changed key on a known node is still refused.
     StrictHostKeyChecking accept-new
 
-# pi-2's Ethernet: the way in to the field network, which has no route from the home network.
-Host qorvo-pi-2 huddle-wired
-    Hostname 192.168.0.79
-    HostKeyAlias 192.168.0.68
-
-# HostKeyAlias: the Pis' keys were first recorded under their home Wi-Fi addresses.
-Host qorvo-pi-1
-    Hostname 10.42.0.1
-    ProxyJump huddle-wired
+# pi-1's cable: the way in to the field network, which has no route from the home network.
+Host qorvo-pi-1 huddle-wired
+    Hostname 192.168.0.67
     HostKeyAlias 192.168.0.67
+
+# HostKeyAlias: the Pis' keys were first recorded under their home addresses.
+Host qorvo-pi-2
+    Hostname 10.42.0.2
+    ProxyJump huddle-wired
+    HostKeyAlias 192.168.0.68
 
 Host qorvo-pi-3
     Hostname 10.42.0.3
     ProxyJump huddle-wired
     HostKeyAlias 192.168.0.69
 
-# A Zero that has moved onto the field network (inventory: ansible_host 10.42.0.N).
+# A Zero on the field network.
 Host 10.42.0.*
     ProxyJump huddle-wired

@@ -11,6 +11,13 @@ field_wifi:
   band: "2.4"
   channel: 6
   country: ES
+# Each node's fixed address on the home network (home_address in the inventory), wired or on this Wi-Fi.
+home_network:
+  ssid: vodafoneE4BE
+  prefix: 24
+  gateway: 192.168.0.1
+  dns: 192.168.0.1
+
 # Must match beacon.config.FIELD_SUBNET and PEER_PORT_BASE.
 field_subnet: 10.42.0
 peer_port_base: 8440

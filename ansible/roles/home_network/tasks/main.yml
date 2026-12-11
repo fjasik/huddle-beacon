@@ -1,0 +1,44 @@
+- name: Give the cable a fixed address
+  ansible.builtin.template:
+    src: huddle-home-wired.nmconnection.j2
+    dest: /etc/NetworkManager/system-connections/huddle-home-wired.nmconnection
+    mode: "0600"
+  when: "'eth0' in ansible_facts.interfaces"
+  notify:
+    - Reload the NetworkManager profiles
+    - Apply the wired profile
+
+# Edited in place: the home Wi-Fi password stays where Raspberry Pi Imager put it, never in the repo.
+- name: Find the home Wi-Fi profiles
+  ansible.builtin.shell: |
+    set -euo pipefail
+    nmcli -t -f NAME,TYPE connection show | sed -n 's/:802-11-wireless$//p' | while read -r name; do
+      if [ "$(nmcli -g 802-11-wireless.ssid connection show "$name")" = "$SSID" ]; then echo "$name"; fi
+    done
+  args:
+    executable: /bin/bash
+  environment:
+    SSID: "{{ home_network.ssid }}"
+  check_mode: false
+  changed_when: false
+  register: home_network_profiles
+
+- name: Read their addresses
+  ansible.builtin.command: nmcli -g ipv4.method,ipv4.addresses,ipv4.gateway,ipv4.dns connection show {{ item }}
+  loop: "{{ home_network_profiles.stdout_lines }}"
+  check_mode: false
+  changed_when: false
+  register: home_network_current
+
+- name: Give the home Wi-Fi a fixed address
+  ansible.builtin.command:
+    argv: [nmcli, connection, modify, "{{ item.item }}", ipv4.method, manual, ipv4.addresses, "{{ address }}",
+           ipv4.gateway, "{{ home_network.gateway }}", ipv4.dns, "{{ home_network.dns }}"]
+  loop: "{{ home_network_current.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  vars:
+    address: "{{ home_address }}/{{ home_network.prefix }}"
+  when: item.stdout_lines != ['manual', address, home_network.gateway, home_network.dns]
+  changed_when: true
+  notify: Apply the home Wi-Fi profile

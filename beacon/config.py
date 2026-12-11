@@ -12,7 +12,16 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    computed_field,
+    model_validator,
+)
 
 PEER_PORT_BASE = 8440
 NODE_API_PORT_BASE = 8450
@@ -135,6 +144,8 @@ class UwbSection(Section):
     tool: str = "/home/qorvo/UWB-Qorvo-Tools/.venv/bin/run_fira_dt"
     session: UwbSession = Field(default_factory=UwbSession)
 
+    # Shown by `config show`, for Ansible.
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def over_usb(self) -> bool:
         return self.port.startswith("ftdi://")
