@@ -6,13 +6,14 @@ at any time; it only changes what differs. The venue key never leaves the PC and
 
 ## The kit
 
-| Host | Node | Profile | Field address | Runs |
-|---|---|---|---|---|
-| `qorvo-pi-1` | 1 | reference | 10.42.0.1 (hosts the Wi-Fi) | UWB initiator and time reference, clock server, beacon, BLE, panel that collects every node |
-| `qorvo-pi-2`, `-3` | 2, 3 | full | 10.42.0.2, .3 | UWB responder, beacon, BLE, own status page |
-| `huddle-zero-1..3` | 4..6 | light | 10.42.0.4..6 | UWB responder over USB (FT4222), own status page; no beacon, no Bluetooth |
+| Host | Node | Profile | Field address | Home address | Runs |
+|---|---|---|---|---|---|
+| `qorvo-pi-1` | 1 | reference | 10.42.0.1 (hosts the Wi-Fi) | 192.168.0.67 (cable) | UWB initiator and time reference, clock server, beacon, BLE, panel that collects every node |
+| `qorvo-pi-2`, `-3` | 2, 3 | full | 10.42.0.2, .3 | .68, .69 | UWB responder, beacon, BLE, own status page |
+| `huddle-zero-1..3` | 4..6 | light | 10.42.0.4..6 | .167-.169 | UWB responder over USB (FT4222), own status page; no beacon, no Bluetooth |
 
-`huddle-zero-4`, `-5` are spares (nodes 7, 8), outside the kit. UWB address = node ID: node N is `00:aN` (the phone
+`huddle-zero-4`, `-5` are spares (nodes 7, 8; .170, .171), outside the kit. Home addresses are fixed by Ansible
+(`home_network`), on the cable and on the home Wi-Fi. UWB address = node ID: node N is `00:aN` (the phone
 shows `AN:00`). Ports: 844N peers, 845N node API, 854N status page, 864N phones; the panel is on 8500.
 
 ## Files
@@ -22,7 +23,7 @@ shows `AN:00`). Ports: 844N peers, 845N node API, 854N status page, 864N phones;
 | `ansible/inventory/pis.yml`, `zeros.yml` | the hosts and their node IDs |
 | `ansible/inventory/group_vars/huddle.yml` | what the kit shares: venue, Wi-Fi band and channel, UWB on or off |
 | `ansible/site.yml` | the play; roles in `ansible/roles/` |
-| `ansible/ssh_config` | how to reach each node (the field network goes through pi-2's cable) |
+| `ansible/ssh_config` | how to reach each node (the field network goes through pi-1's cable) |
 | `data/field-wifi.psk`, `data/control-pin.*`, `data/venues/5/` | secrets, never committed |
 | `data/wheels-uqt/` | Qorvo's tools as wheels for the Zeros (below) |
 
@@ -74,17 +75,17 @@ Ansible is done with a node, so a dropped connection doesn't break the run.
 1. Raspberry Pi Imager: Raspberry Pi OS Lite (64-bit), the Legacy Bookworm image (Python 3.11, like the Pi 4s).
    Settings: hostname `huddle-zero-N`, user `qorvo`, SSH with the public key of `id_rsa`, Wi-Fi `vodafoneE4BE`,
    country ES.
-2. Its home address into `ansible/inventory/zeros.yml` (`ansible_host`).
+2. Its first address (from the router; Ansible then fixes it to its home address): pass `-e ansible_host=<address>`.
 3. The board: a plain USB-C to micro-USB cable into the Zero's USB port (not PWR). `ssh qorvo@<address> lsusb` should
    show `0403:601c` (FT4222). If not: add `dtoverlay=dwc2,dr_mode=host` to `/boot/firmware/config.txt` and reboot.
-4. `./play site.yml --limit huddle-zero-N`. It installs UQT, then the node. Then, on the Zero:
+4. `./play site.yml --limit huddle-zero-N -e ansible_host=<address>`. It installs UQT, then the node. Then, on the Zero:
    `~/UWB-Qorvo-Tools/.venv/bin/get_device_info -p ftdi://FT4222` must answer.
 5. Once the Zero hears the field network it moves onto it (huddle-node does that). From then on its `ansible_host` is
-   `10.42.0.N`, reached through pi-2. Run `./play site.yml --limit qorvo-pi-1` so the panel collects it.
+   `10.42.0.N`, reached through pi-1. Run `./play site.yml --limit qorvo-pi-1` so the panel collects it.
 
 ## If something goes wrong
 
-- **A node can't be reached:** the field network is reached only through pi-2's cable (`ssh -F ssh_config huddle-wired`).
+- **A node can't be reached:** the field network is reached only through pi-1's cable (`ssh -F ssh_config huddle-wired`).
 - **`config: ...` when writing beacon.toml:** the node refused the config; the message names the setting.
 - **Peers never connect:** check both clocks (`chronyc tracking`): certificates are valid only from their issue time.
 - **Phones refuse a beacon:** the phone's venue key (from the server) must be this venue's `venue.pub`. On the
