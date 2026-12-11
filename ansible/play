@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Runs ansible-playbook (or ansible-lint: ./play lint) from WSL with this folder's config.
+#   ./play site.yml --limit qorvo-pi-3 --check --diff
+# Ansible ignores an ansible.cfg in a world-writable folder, and every /mnt/c folder is one: hence ANSIBLE_CONFIG.
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")"
+export ANSIBLE_CONFIG="$PWD/ansible.cfg"
+VENV="${HUDDLE_ANSIBLE_VENV:-$HOME/.venvs/huddle-ansible}"
+if [ "${1:-}" = lint ]; then
+    shift
+    exec "$VENV/bin/ansible-lint" "$@"
+fi
+exec "$VENV/bin/ansible-playbook" "$@"
