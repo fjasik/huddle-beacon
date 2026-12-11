@@ -1,0 +1,36 @@
+- name: Set up BlueZ for phones
+  when: node.ble.enabled
+  block:
+    # Channels = 1 turns EATT off (with it, phones missed notifications); Experimental makes BlueZ honour the
+    # advertising interval the beacon asks for.
+    - name: Set BlueZ's options
+      ansible.builtin.lineinfile:
+        path: /etc/bluetooth/main.conf
+        regexp: "^#?{{ item.key }} = "
+        line: "{{ item.key }} = {{ item.value }}"
+      loop: "{{ {'Channels': 1, 'Experimental': 'true'} | dict2items }}"
+      notify: Restart bluetooth
+
+    - name: Make the bluetoothd drop-in folder
+      ansible.builtin.file:
+        path: /etc/systemd/system/bluetooth.service.d
+        state: directory
+        mode: "0755"
+
+    # Experimental also wakes the LE Audio plugins, which probe a phone's audio services and make it ask to pair.
+    - name: Run bluetoothd without plugins
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/bluetooth.service.d/huddle.conf
+        content: |
+          [Service]
+          ExecStart=
+          ExecStart=/usr/libexec/bluetooth/bluetoothd --noplugin=*
+        mode: "0644"
+      notify: Restart bluetooth
+
+    - name: Let the beacon register with BlueZ
+      ansible.builtin.user:
+        name: huddle-beacon
+        groups: bluetooth
+        append: true
+      notify: Restart huddle-node

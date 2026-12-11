@@ -1,94 +1,93 @@
-# Putting a beacon on a Raspberry Pi
+# Setting up nodes (Ansible)
 
-One beacon per Pi. Everything runs from the operator's PC over SSH: `tools/provision.py` installs the code, has the
-Pi make its own key, certifies that key with the venue key and starts the service. The venue key never leaves the PC
-and the beacon's key never leaves the Pi.
+Every node (a Pi 4 or a Pi Zero 2 W) is set up from the PC with Ansible, run in WSL. One command brings a node to
+exactly the state the repo describes: code, config, certificates, Wi-Fi, clock, Bluetooth, UWB tools. Run it again
+at any time; it only changes what differs. The venue key never leaves the PC and a node's key never leaves the node.
 
-## What you need
+## The kit
 
-- A Pi 5 on Raspberry Pi OS Bookworm (Python 3.11), on the same network as the phones and the other beacons, with
-  internet access for the first install (pip downloads the dependencies).
-- SSH key login from the PC, with an alias in `~/.ssh/config`, and sudo without a password (the Pi OS default for
-  the first user):
+| Host | Node | Profile | Field address | Runs |
+|---|---|---|---|---|
+| `qorvo-pi-1` | 1 | reference | 10.42.0.1 (hosts the Wi-Fi) | UWB initiator and time reference, clock server, beacon, BLE, panel that collects every node |
+| `qorvo-pi-2`, `-3` | 2, 3 | full | 10.42.0.2, .3 | UWB responder, beacon, BLE, own status page |
+| `huddle-zero-1..3` | 4..6 | light | 10.42.0.4..6 | UWB responder over USB (FT4222), own status page; no beacon, no Bluetooth |
 
-  ```
-  Host qorvo-pi-3
-      Hostname 192.168.0.69
-      User qorvo
-  ```
+`huddle-zero-4`, `-5` are spares (nodes 7, 8), outside the kit. UWB address = node ID: node N is `00:aN` (the phone
+shows `AN:00`). Ports: 844N peers, 845N node API, 854N status page, 864N phones; the panel is on 8500.
 
-- A fixed address for the Pi (a static IP or a DHCP reservation). The address goes into its certificate and into
-  the roster that tells other beacons where it is.
-- On the PC, the venue key: `data/local/venue/` (made by `tools/run_local.py` or `tools/venue_ca.py init`). Pass
-  `--venue-dir` for another venue.
-- The code committed: `--install` deploys `git archive HEAD`, not the working tree.
-
-## On the Pi
+## Files
 
 | Path | What |
 |---|---|
-| `/opt/huddle-beacon/venv/` | the code, in its own Python environment |
-| `/etc/huddle-beacon/` | `beacon.toml`, `beacon.key` (only the service user can read it), certificates, venue files |
-| `/var/lib/huddle-beacon/` | the database |
-| `huddle-beacon.service` | systemd: starts at boot, restarts after a crash, runs as the `huddle-beacon` user |
+| `ansible/inventory/pis.yml`, `zeros.yml` | the hosts and their node IDs |
+| `ansible/inventory/group_vars/huddle.yml` | what the kit shares: venue, Wi-Fi band and channel, UWB on or off |
+| `ansible/site.yml` | the play; roles in `ansible/roles/` |
+| `ansible/ssh_config` | how to reach each node (the field network goes through pi-2's cable) |
+| `data/field-wifi.psk`, `data/control-pin.*`, `data/venues/5/` | secrets, never committed |
+| `data/wheels-uqt/` | Qorvo's tools as wheels for the Zeros (below) |
 
-Beacon N uses the ports 844N (peers, mutual TLS), 854N (status page, on the Pi itself only) and 864N (phones).
+Each node's `beacon.toml` comes from `beacon config render`: Ansible gives only the node's own settings (profile, ID,
+kit), and the file shows every other default commented out. The node checks it (`beacon config check`) before it is
+written.
 
-## Provision
+## Once, on the PC
 
-First see what would run (nothing happens on the Pi):
+In WSL (Ubuntu):
+
+```bash
+python3 -m venv ~/.venvs/huddle-ansible
+~/.venvs/huddle-ansible/bin/pip install ansible-core ansible-lint -e /mnt/c/Users/Pingwin/code/huddle/huddle/huddle-beacon
+install -m 600 /mnt/c/Users/Pingwin/.ssh/id_rsa ~/.ssh/huddle_id_rsa
+```
+
+In Windows: `.venv\Scripts\python tools\pin.py` (the panel PIN and its hash).
+
+Qorvo's tools for the Zeros, built with UQT's own venv (UQT needs Python below 3.12):
 
 ```powershell
-.venv\Scripts\python tools\provision.py 3 qorvo-pi-3 --install --peer https://192.168.0.100:8441 --dry-run
+cd ..\..\qm35\qm35-sdk\Samples\Python\UWB-Qorvo-Tools
+.venv\Scripts\python -m pip wheel --no-deps -w ..\..\..\..\huddle\huddle-beacon\data\wheels-uqt lib\uwb-uci lib\uqt-utils .
+..\..\..\..\huddle\huddle-beacon\.venv\Scripts\python -m pip download --only-binary=:all: --platform manylinux2014_aarch64 `
+  --python-version 3.11 -d ..\..\..\..\huddle\huddle-beacon\data\wheels-uqt pyserial colorama toml pycparser pyftdi pyft4222==0.1.2
 ```
 
-Add `--ble` so phones can also connect over Bluetooth LE (an L2CAP channel; see `spec/PHONE.md`). `install.sh`
-prepares BlueZ for it: the service user joins the `bluetooth` group, EATT is turned off (`Channels = 1`; with it,
-clients missed data), `Experimental = true` lets the beacon advertise every 100–150 ms instead of every 1.28 s, and
-bluetoothd runs without plugins (a systemd drop-in): Experimental also starts its LE Audio plugins, which probe a
-connecting phone's audio services and make the phone ask to pair.
+## Run it
 
-Then the same without `--dry-run`. `--peer` gives the beacons it starts from; give at least one that is running.
-More are learned from the roster. Every step is printed before it runs. At the end it prints the service state,
-`/status` and the address for phones (`ws://192.168.0.69:8643/`).
-
-**Without the service** (first tests): add `--skip-service-setup`. Nothing is installed in systemd and nothing
-starts on its own; the script prints the command to run the beacon in a terminal on the Pi, with its log on screen:
+From WSL, in `huddle-beacon/ansible/` (`./play` is `ansible-playbook` with this folder's config):
 
 ```bash
-sudo -u huddle-beacon /opt/huddle-beacon/venv/bin/python -m beacon run --config /etc/huddle-beacon/beacon.toml
+./play render.yml                                   # every node's files into data/rendered/<host>/, no SSH
+./play site.yml --limit qorvo-pi-3 --check --diff   # what would change, nothing is changed
+./play site.yml --limit qorvo-pi-3                  # do it
+./play site.yml -e reissue=true                     # also renew every certificate (182 days)
+./play lint                                         # ansible-lint
 ```
 
-To switch to the service later, provision again with `--install` and without the flag. With the flag, a service installed before is disabled.
+The code deployed is the last commit (`git archive HEAD`); uncommitted changes stay behind. Nodes download
+nothing: the wheels and chrony's .deb travel from the PC, so a node on the field network (no internet) installs too.
 
-Later:
-- **New code:** `provision.py 3 qorvo-pi-3 --install`. The key stays; the certificates are renewed.
-- **New certificates or config only** (expiry, peers, a different venue): `provision.py 3 qorvo-pi-3`.
-- **Revoke:** `venue_ca.py revoke 3 --node https://192.168.0.69:8443` (or send it to any other beacon). Every beacon
-  then refuses that key; provisioning the Pi again won't help, since the key stays the same. To use it again, delete
-  `/etc/huddle-beacon/beacon.key` on the Pi and provision again.
+Order for a kit-wide change (a new band, say): the clients first, pi-1 last. The Wi-Fi change is applied 10 s after
+Ansible is done with a node, so a dropped connection doesn't break the run.
 
-## Check it
+## A new Pi Zero
 
-```bash
-ssh qorvo-pi-3 systemctl status huddle-beacon
-ssh qorvo-pi-3 journalctl -u huddle-beacon -f              # the log, live
-ssh qorvo-pi-3 curl -s http://127.0.0.1:8543/status        # peers, roster, record counts
-```
-
-From the PC: `tools/dev_cli.py show --node ws://192.168.0.69:8643/` connects like a phone and checks the beacon's
-certificate. On a phone: Debug tab, beacon address `ws://192.168.0.69:8643/`.
-
-## Mixing with beacons on the PC
-
-PC beacons can share a mesh with Pis if they use the same venue key. Start them with `tools/run_local.py 2 --lan`:
-their peer and phone ports then listen on the network and the roster gives the PC's address. Open TCP 8441-844N and
-8641-864N in the Windows firewall.
+1. Raspberry Pi Imager: Raspberry Pi OS Lite (64-bit), the Legacy Bookworm image (Python 3.11, like the Pi 4s).
+   Settings: hostname `huddle-zero-N`, user `qorvo`, SSH with the public key of `id_rsa`, Wi-Fi `vodafoneE4BE`,
+   country ES.
+2. Its home address into `ansible/inventory/zeros.yml` (`ansible_host`).
+3. The board: a plain USB-C to micro-USB cable into the Zero's USB port (not PWR). `ssh qorvo@<address> lsusb` should
+   show `0403:601c` (FT4222). If not: add `dtoverlay=dwc2,dr_mode=host` to `/boot/firmware/config.txt` and reboot.
+4. `./play site.yml --limit huddle-zero-N`. It installs UQT, then the node. Then, on the Zero:
+   `~/UWB-Qorvo-Tools/.venv/bin/get_device_info -p ftdi://FT4222` must answer.
+5. Once the Zero hears the field network it moves onto it (huddle-node does that). From then on its `ansible_host` is
+   `10.42.0.N`, reached through pi-2. Run `./play site.yml --limit qorvo-pi-1` so the panel collects it.
 
 ## If something goes wrong
 
-- **`sudo: a password is required`:** give the SSH user passwordless sudo, or run the printed commands by hand.
-- **Peers never connect:** check the firewall on the other side, and that both Pis' clocks are right
-  (`timedatectl`): certificates are only valid from the moment they were issued.
-- **Phones refuse the beacon:** the phone's venue key (from the server) must be this venue's `venue.pub`. On the
+- **A node can't be reached:** the field network is reached only through pi-2's cable (`ssh -F ssh_config huddle-wired`).
+- **`config: ...` when writing beacon.toml:** the node refused the config; the message names the setting.
+- **Peers never connect:** check both clocks (`chronyc tracking`): certificates are valid only from their issue time.
+- **Phones refuse a beacon:** the phone's venue key (from the server) must be this venue's `venue.pub`. On the
   server: `npm run set-venue-key -- <venue id> <path to venue.pub>`.
+- **Revoke a node:** `tools/venue_ca.py revoke N --node <a beacon's URL>`. Its key stays revoked: to reuse the node,
+  delete `/etc/huddle-beacon/beacon.key` on it and run the play again.

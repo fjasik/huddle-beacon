@@ -1,0 +1,40 @@
+# Managed by Ansible (huddle-beacon/ansible/roles/field_wifi).
+{% set hosting = node.node.profile == 'reference' %}
+[connection]
+id=huddle-field
+uuid={{ 'huddle-field.huddle' | to_uuid(namespace='6ba7b810-9dad-11d1-80b4-00c04fd430c8') }}
+type=wifi
+interface-name={{ node.wifi.interface }}
+autoconnect=true
+# Above any home network (Pi OS gives the first one 10): a node moves to the field network when it hears it.
+autoconnect-priority=100
+
+[wifi]
+mode={{ 'ap' if hosting else 'infrastructure' }}
+ssid={{ node.wifi.ssid }}
+hidden=true
+{% if hosting %}
+band={{ 'bg' if node.wifi.band == '2.4' else 'a' }}
+channel={{ node.wifi.channel }}
+{% endif %}
+powersave={{ 3 if node.wifi.power_save else 2 }}
+
+[wifi-security]
+key-mgmt=wpa-psk
+proto=rsn
+pairwise=ccmp
+group=ccmp
+# The Pi's Wi-Fi driver (brcmfmac) does not support protected management frames.
+pmf=1
+psk={{ field_psk }}
+
+[ipv4]
+{% if hosting %}
+# shared: the host also hands out addresses to a phone or laptop joining to look at the nodes.
+{% endif %}
+method={{ 'shared' if hosting else 'manual' }}
+address1={{ field_subnet }}.{{ node.node.id }}/24
+never-default=true
+
+[ipv6]
+method=disabled

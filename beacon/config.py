@@ -278,7 +278,7 @@ def render(raw: Mapping[str, Any]) -> str:
     config = Config.from_mapping(raw)  # never write a file that would not load
     defaults = merge(derived(config.node.id), PRESETS[config.node.profile])
     lines = [f"version = {config.version}", "", "[node]", f"#profile = {toml_value(Profile.FULL)}"]
-    lines += [f"{key} = {toml_value(value)}" for key, value in raw["node"].items()]
+    lines += [f"{key} = {toml_value(raw['node'][key])}" for key in NodeSection.model_fields if key in raw["node"]]
     for name, field in Config.model_fields.items():
         if name in ("version", "node"):
             continue

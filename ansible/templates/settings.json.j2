@@ -1,0 +1,20 @@
+{%- set others = groups['huddle'] | map('extract', hostvars, 'node_id') | reject('equalto', node_id) | sort -%}
+{%- set beacons = (groups['reference'] + groups['full']) | map('extract', hostvars, 'node_id') | sort -%}
+{%- set kit = namespace(peers=[], responders=[]) -%}
+{%- for n in beacons if n != node_id and profile != 'light' -%}
+{%-   set kit.peers = kit.peers + ['https://%s.%d:%d' | format(field_subnet, n, peer_port_base + n)] -%}
+{%- endfor -%}
+{%- for n in others -%}
+{%-   set kit.responders = kit.responders + ['00:%02x' | format(0xA0 + n)] -%}
+{%- endfor -%}
+{%- set settings = {
+      'node': {'profile': profile, 'id': node_id, 'venue_id': venue_id},
+      'wifi': field_wifi,
+      'beacon': {'peers': kit.peers},
+      'uwb': {'enabled': uwb_enabled},
+      'control': {'pin_hash': lookup('file', repo ~ '/data/control-pin.hash')},
+    } -%}
+{%- if profile == 'reference' -%}
+{%-   set settings = settings | combine({'uwb': {'responders': kit.responders}, 'control': {'nodes': others}}, recursive=true) -%}
+{%- endif -%}
+{{ settings | to_nice_json }}

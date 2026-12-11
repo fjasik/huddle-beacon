@@ -1,0 +1,21 @@
+# The kit: what every node shares. A node's own settings follow from its profile and node_id (beacon/config.py).
+ansible_ssh_common_args: "-F {{ inventory_dir }}/../ssh_config"
+
+repo: "{{ inventory_dir }}/../.."
+venue_id: 5
+venue_dir: "{{ repo }}/data/venues/{{ venue_id }}"
+cert_days: 182
+
+field_wifi:
+  ssid: huddle field
+  band: "2.4"
+  channel: 6
+  country: ES
+# Must match beacon.config.FIELD_SUBNET and PEER_PORT_BASE.
+field_subnet: 10.42.0
+peer_port_base: 8440
+
+# Off until the anchors are placed and their positions measured: a wrong position breaks every phone's fix.
+uwb_enabled: false
+
+journal_storage: persistent

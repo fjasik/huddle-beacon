@@ -1,0 +1,11 @@
+# Managed by Ansible (huddle-beacon/ansible/roles/chrony).
+# chrony takes no comment after a directive: comments go on their own lines.
+{% if node.node.profile == 'reference' %}
+allow {{ field_subnet }}.0/24
+# Serve time with no internet, from its own clock.
+local stratum 8
+{% else %}
+server {{ field_subnet }}.{{ node.control.main_id }} iburst prefer minpoll 4 maxpoll 6
+{% endif %}
+# A clock set from the panel jumps at once rather than drifting there for hours.
+makestep 1 -1

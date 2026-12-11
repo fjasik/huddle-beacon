@@ -1,0 +1,5 @@
+- name: Restart huddle-node
+  ansible.builtin.systemd_service:
+    name: huddle-node
+    state: restarted
+    daemon_reload: true

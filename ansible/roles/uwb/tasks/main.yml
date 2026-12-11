@@ -1,0 +1,50 @@
+- name: Set up the board's USB bridge and Qorvo's tools
+  when: node.uwb.over_usb
+  vars:
+    venv: "{{ node.uwb.tool | dirname | dirname }}"
+    wheels: "/home/{{ node.uwb.user }}/uqt-wheels"
+    # Their metadata points at the PC's copies of each other, so they go in without dependencies.
+    uqt: "{{ query('ansible.builtin.fileglob', repo ~ '/data/wheels-uqt/u*.whl') | map('basename') }}"
+  block:
+    - name: Let the anchor open the FT4222 bridge
+      ansible.builtin.copy:
+        src: 60-ft4222.rules
+        dest: /etc/udev/rules.d/60-ft4222.rules
+        mode: "0644"
+      notify: Reload udev
+
+    - name: Copy UQT and its dependencies as wheels
+      ansible.builtin.copy:
+        src: "{{ repo }}/data/wheels-uqt/"
+        dest: "{{ wheels }}/"
+        owner: "{{ node.uwb.user }}"
+        mode: "0644"
+
+    - name: Install UQT's dependencies
+      ansible.builtin.pip:
+        name: [colorama, pycparser, pyftdi, pyft4222==0.1.2, pyserial, toml]
+        virtualenv: "{{ venv }}"
+        virtualenv_command: python3 -m venv
+        extra_args: --no-index --find-links {{ wheels }}
+      become: true
+      become_user: "{{ node.uwb.user }}"
+
+    - name: Install UQT
+      ansible.builtin.pip:
+        name: "{{ uqt | map('regex_replace', '^', wheels ~ '/') }}"
+        virtualenv: "{{ venv }}"
+        extra_args: --no-index --no-deps
+      become: true
+      become_user: "{{ node.uwb.user }}"
+
+- name: Check for run_fira_dt
+  ansible.builtin.stat:
+    path: "{{ node.uwb.tool }}"
+  register: uwb_tool
+
+- name: Refuse an anchor without its tool
+  ansible.builtin.assert:
+    that: uwb_tool.stat.exists or ansible_check_mode
+    fail_msg: "{{ node.uwb.tool }} is missing: install UQT on this node (qm35_pi_setup.md)"
+    quiet: true
+  when: node.uwb.enabled

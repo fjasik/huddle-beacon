@@ -1,0 +1,28 @@
+# The kit's SSH settings, used by Ansible from WSL (group_vars/huddle.yml passes -F).
+Host *
+    User qorvo
+    IdentityFile ~/.ssh/huddle_id_rsa
+    IdentitiesOnly yes
+    UserKnownHostsFile ~/.ssh/huddle_known_hosts
+    # A freshly flashed Zero is new; a changed key on a known node is still refused.
+    StrictHostKeyChecking accept-new
+
+# pi-2's Ethernet: the way in to the field network, which has no route from the home network.
+Host qorvo-pi-2 huddle-wired
+    Hostname 192.168.0.79
+    HostKeyAlias 192.168.0.68
+
+# HostKeyAlias: the Pis' keys were first recorded under their home Wi-Fi addresses.
+Host qorvo-pi-1
+    Hostname 10.42.0.1
+    ProxyJump huddle-wired
+    HostKeyAlias 192.168.0.67
+
+Host qorvo-pi-3
+    Hostname 10.42.0.3
+    ProxyJump huddle-wired
+    HostKeyAlias 192.168.0.69
+
+# A Zero that has moved onto the field network (inventory: ansible_host 10.42.0.N).
+Host 10.42.0.*
+    ProxyJump huddle-wired

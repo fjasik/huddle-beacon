@@ -1,0 +1,23 @@
+# The Pi Zero 2 W anchors, each driving a bare QM35 board over USB. Node IDs follow the Pi 4s'.
+# ansible_host: the Zero's address on the home Wi-Fi for its first run; 10.42.0.N once it is on the field network.
+huddle:
+  children:
+    light:
+      hosts:
+        huddle-zero-1:
+          node_id: 4
+          ansible_host: 192.168.0.TBD
+        huddle-zero-2:
+          node_id: 5
+          ansible_host: 192.168.0.TBD
+        huddle-zero-3:
+          node_id: 6
+          ansible_host: 192.168.0.TBD
+
+# Flashed and ready, but with no board: kept out of the kit so nothing waits for them.
+spare_zeros:
+  hosts:
+    huddle-zero-4:
+      node_id: 7
+    huddle-zero-5:
+      node_id: 8

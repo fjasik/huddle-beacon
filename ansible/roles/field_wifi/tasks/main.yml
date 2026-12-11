@@ -1,0 +1,13 @@
+- name: Write the field network's profile
+  ansible.builtin.template:
+    src: huddle-field.nmconnection.j2
+    dest: /etc/NetworkManager/system-connections/huddle-field.nmconnection
+    mode: "0600"
+  vars:
+    field_psk: "{{ lookup('ansible.builtin.file', repo ~ '/data/field-wifi.psk') }}"
+  when: node.wifi.enabled
+  diff: false
+  no_log: true
+  notify:
+    - Reload the NetworkManager profiles
+    - Apply the field profile

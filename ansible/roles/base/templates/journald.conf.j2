@@ -1,0 +1,6 @@
+# Managed by Ansible (huddle-beacon/ansible/roles/base).
+[Journal]
+Storage={{ journal_storage }}
+{% if journal_storage == 'volatile' %}
+RuntimeMaxUse=32M
+{% endif %}

@@ -1,0 +1,3 @@
+profile: light
+# The Zero's SD card wears out first, and the panel reads the logs live anyway.
+journal_storage: volatile

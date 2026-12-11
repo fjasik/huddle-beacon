@@ -1,0 +1,42 @@
+- name: Read which services this node has
+  ansible.builtin.service_facts:
+
+- name: Install Python's venv module
+  ansible.builtin.apt:
+    name: python3-venv
+    state: present
+
+- name: Read the Wi-Fi country
+  ansible.builtin.command: raspi-config nonint get_wifi_country
+  check_mode: false
+  changed_when: false
+  register: base_country
+
+- name: Set the Wi-Fi country
+  ansible.builtin.command: raspi-config nonint do_wifi_country {{ node.wifi.country }}
+  when: base_country.stdout != node.wifi.country
+  changed_when: true
+
+- name: Keep the journal where the profile wants it
+  ansible.builtin.template:
+    src: journald.conf.j2
+    dest: /etc/systemd/journald.conf.d/huddle.conf
+    mode: "0644"
+  notify: Restart journald
+
+# It holds /dev/uci0, which the anchor needs.
+- name: Stop Qorvo's UCI bridge
+  ansible.builtin.systemd_service:
+    name: uci-bridge
+    enabled: false
+    state: stopped
+  when: not node.uwb.over_usb and 'uci-bridge.service' in ansible_facts.services
+
+# Frees the Zero's memory and its shared radio for Wi-Fi. Masked: huddle-node's unit would pull Bluetooth back in.
+- name: Turn Bluetooth off where it is not used
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    masked: true
+    state: stopped
+  loop: [bluetooth, hciuart]
+  when: not node.ble.enabled and item ~ '.service' in ansible_facts.services

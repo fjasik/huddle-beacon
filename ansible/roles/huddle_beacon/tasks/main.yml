@@ -1,0 +1,211 @@
+- name: Build the committed code and every dependency as wheels for the nodes
+  delegate_to: localhost
+  become: false
+  run_once: true
+  check_mode: false
+  block:
+    - name: Read the commit being deployed
+      ansible.builtin.command: git -c safe.directory=* -C {{ repo }} rev-parse HEAD  # noqa: command-instead-of-module
+      changed_when: false
+      register: huddle_beacon_commit
+
+    - name: Read uncommitted changes
+      ansible.builtin.command: git -c safe.directory=* -C {{ repo }} status --porcelain --untracked-files=no  # noqa: command-instead-of-module
+      changed_when: false
+      register: huddle_beacon_dirty
+
+    - name: Say that uncommitted changes stay behind
+      ansible.builtin.debug:
+        msg: "deploying {{ huddle_beacon_commit.stdout[:7] }}; uncommitted changes are not deployed"
+      when: huddle_beacon_dirty.stdout | length > 0
+
+    # The nodes build nothing and download nothing: a node on the field network has no internet.
+    - name: Build the wheels
+      ansible.builtin.shell: |
+        set -euo pipefail
+        rm -rf "$DIST" && mkdir -p "$DIST"
+        git -c safe.directory='*' -C "$REPO" archive --format=tar.gz --prefix=huddle-beacon/ -o "$DIST/src.tar.gz" HEAD
+        export SOURCE_DATE_EPOCH=$(git -c safe.directory='*' -C "$REPO" log -1 --format=%ct)
+        "$PYTHON" -m pip wheel --quiet --no-deps --wheel-dir "$DIST" "$DIST/src.tar.gz"
+        rm "$DIST/src.tar.gz"
+        WHEEL=$(ls "$DIST"/huddle_beacon-*.whl)
+        "$PYTHON" -m pip download --quiet --only-binary=:all: --python-version 3.11 --implementation cp --abi cp311 \
+          --platform manylinux2014_aarch64 --platform manylinux_2_17_aarch64 --platform manylinux_2_28_aarch64 \
+          -d "$DIST" "$WHEEL[ble]"
+        basename "$WHEEL"
+      args:
+        executable: /bin/bash
+      environment:
+        REPO: "{{ repo }}"
+        DIST: "{{ repo }}/data/dist"
+        PYTHON: "{{ ansible_playbook_python }}"
+      changed_when: false
+      register: huddle_beacon_wheel
+
+- name: Create the service user
+  ansible.builtin.user:
+    name: huddle-beacon
+    system: true
+    home: /var/lib/huddle-beacon
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Create the folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: huddle-beacon
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /opt/huddle-beacon, owner: root, mode: "0755"}
+    - {path: /opt/huddle-beacon/wheels, owner: root, mode: "0755"}
+    - {path: /etc/huddle-beacon, owner: root, mode: "0750"}
+    - {path: /var/lib/huddle-beacon, owner: huddle-beacon, mode: "0750"}
+
+- name: Copy the wheels
+  ansible.builtin.copy:
+    src: "{{ repo }}/data/dist/"
+    dest: /opt/huddle-beacon/wheels/
+    mode: "0644"
+
+# The version number never changes, so the commit says whether the code did.
+- name: Record the commit to install
+  ansible.builtin.copy:
+    content: "{{ hostvars[ansible_play_hosts[0]].huddle_beacon_commit.stdout }}\n"
+    dest: /opt/huddle-beacon/commit
+    mode: "0644"
+  register: huddle_beacon_code
+
+- name: Create the Python environment
+  ansible.builtin.command: python3 -m venv /opt/huddle-beacon/venv
+  args:
+    creates: /opt/huddle-beacon/venv/bin/python
+  register: huddle_beacon_venv
+
+- name: Install the code
+  ansible.builtin.shell: |
+    set -euo pipefail
+    pip=/opt/huddle-beacon/venv/bin/pip
+    $pip install --quiet --no-index --force-reinstall --no-deps "$WHEEL"
+    $pip install --quiet --no-index --find-links /opt/huddle-beacon/wheels "$WHEEL[ble]"
+  args:
+    executable: /bin/bash
+  environment:
+    WHEEL: "/opt/huddle-beacon/wheels/{{ hostvars[ansible_play_hosts[0]].huddle_beacon_wheel.stdout_lines[-1] }}"
+  when: huddle_beacon_code.changed or huddle_beacon_venv.changed
+  changed_when: true
+  notify: Restart huddle-node
+
+- name: Check for the node's key
+  ansible.builtin.stat:
+    path: /etc/huddle-beacon/beacon.key
+  register: huddle_beacon_key
+
+# keygen never replaces a key (its certificates would stop matching): it makes one only if missing.
+- name: Make the node's key and read its public half
+  ansible.builtin.command: /opt/huddle-beacon/venv/bin/python -m beacon keygen --out /etc/huddle-beacon/beacon.key
+  check_mode: "{{ not huddle_beacon_key.stat.exists }}"
+  changed_when: not huddle_beacon_key.stat.exists
+  register: huddle_beacon_pub
+
+- name: Let only the service read the key
+  ansible.builtin.file:
+    path: /etc/huddle-beacon/beacon.key
+    owner: huddle-beacon
+    group: huddle-beacon
+    mode: "0600"
+  when: huddle_beacon_key.stat.exists or not ansible_check_mode
+
+- name: Issue the node's certificates with the venue key, on the controller
+  delegate_to: localhost
+  become: false
+  when: huddle_beacon_pub.stdout | default('') | length > 0
+  vars:
+    staging: "{{ repo }}/data/provision/beacon-{{ node_id }}"
+    issued_for: "{{ lookup('ansible.builtin.pipe', 'cat ' ~ staging ~ '/beacon.pub 2>/dev/null || true') }}"
+  block:
+    - name: Issue the certificates
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ repo }}/tools/venue_ca.py"
+          - --dir
+          - "{{ venue_dir }}"
+          - issue
+          - beacon
+          - "{{ node_id }}"
+          - --pub
+          - "{{ huddle_beacon_pub.stdout }}"
+          - --out
+          - "{{ staging }}"
+          - --host
+          - "{{ field_subnet }}.{{ node_id }}"
+          - --host
+          - "{{ inventory_hostname }}"
+          - --days
+          - "{{ cert_days }}"
+      when: reissue | default(false) | bool or issued_for != huddle_beacon_pub.stdout
+      changed_when: true
+
+    - name: Remember which key they were issued for
+      ansible.builtin.copy:
+        content: "{{ huddle_beacon_pub.stdout }}\n"
+        dest: "{{ staging }}/beacon.pub"
+        mode: "0644"
+
+- name: Copy the certificates and the venue's public files
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /etc/huddle-beacon/
+    owner: root
+    group: huddle-beacon
+    mode: "0640"
+  loop:
+    - "{{ repo }}/data/provision/beacon-{{ node_id }}/beacon.crt"
+    - "{{ repo }}/data/provision/beacon-{{ node_id }}/beacon.cert"
+    - "{{ venue_dir }}/venue-ca.crt"
+    - "{{ venue_dir }}/venue.pub"
+  notify: Restart huddle-node
+
+- name: Write the config, checked on the node itself
+  ansible.builtin.copy:
+    content: "{{ node_toml }}"
+    dest: /etc/huddle-beacon/beacon.toml
+    owner: root
+    group: huddle-beacon
+    mode: "0640"
+    validate: /opt/huddle-beacon/venv/bin/python -m beacon config check %s
+  notify: Restart huddle-node
+
+- name: Remove the old Wi-Fi password copy
+  ansible.builtin.file:
+    path: /etc/huddle-beacon/wifi.psk
+    state: absent
+
+# huddle-node runs the beacon itself.
+- name: Stop the old stand-alone beacon service
+  ansible.builtin.systemd_service:
+    name: huddle-beacon
+    enabled: false
+    state: stopped
+  when: "'huddle-beacon.service' in ansible_facts.services"
+
+- name: Remove the old stand-alone beacon service
+  ansible.builtin.file:
+    path: /etc/systemd/system/huddle-beacon.service
+    state: absent
+
+- name: Install the huddle-node service
+  ansible.builtin.copy:
+    src: huddle-node.service
+    dest: /etc/systemd/system/huddle-node.service
+    mode: "0644"
+  notify: Restart huddle-node
+
+- name: Start huddle-node at boot
+  ansible.builtin.systemd_service:
+    name: huddle-node
+    enabled: true
+    state: started
+    daemon_reload: true

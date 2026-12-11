@@ -1,0 +1,14 @@
+- name: Huddle nodes
+  hosts: huddle
+  become: true
+  pre_tasks:
+    - name: Work out the node's config
+      ansible.builtin.import_tasks: tasks/node_config.yml
+  roles:
+    - base
+    - chrony
+    - huddle_beacon
+    - bluetooth
+    - uwb
+    # Last: moving a node onto the field network can cut this SSH session.
+    - field_wifi

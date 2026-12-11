@@ -1,0 +1,19 @@
+- name: Reload the NetworkManager profiles
+  ansible.builtin.command: nmcli connection reload
+  changed_when: true
+
+# Delayed, so that a change which drops this SSH session lands after Ansible is done with the node. A client
+# not on the field network yet is left to huddle-node, which moves it when the network is in range.
+- name: Apply the field profile
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --collect
+      - --on-active=10
+      - /bin/sh
+      - -c
+      - "{{ apply }}"
+  vars:
+    up: nmcli connection up huddle-field
+    apply: "{{ up if node.node.profile == 'reference' else 'nmcli -t -f NAME connection show --active | grep -qx huddle-field && ' ~ up }}"
+  changed_when: true

@@ -1,0 +1,12 @@
+huddle:
+  children:
+    reference:
+      hosts:
+        qorvo-pi-1:
+          node_id: 1
+    full:
+      hosts:
+        qorvo-pi-2:
+          node_id: 2
+        qorvo-pi-3:
+          node_id: 3

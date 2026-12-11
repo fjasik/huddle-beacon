@@ -1,0 +1,2 @@
+# The QM35 board's FTDI FT4222 USB bridge: the anchor runs as an ordinary user.
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="601c", GROUP="plugdev", MODE="0666"

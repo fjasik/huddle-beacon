@@ -1,0 +1,37 @@
+# Renders every node's files into data/rendered/<host>/ on this machine, with no SSH: to review a change before
+# deploying it.  ./play render.yml
+- name: Render the nodes' files
+  hosts: huddle
+  gather_facts: false
+  connection: local
+  tasks:
+    - name: Work out the node's config
+      ansible.builtin.import_tasks: tasks/node_config.yml
+
+    - name: Write them
+      delegate_to: localhost
+      vars:
+        out: "{{ repo }}/data/rendered/{{ inventory_hostname }}"
+        field_psk: "<data/field-wifi.psk>"
+      block:
+        - name: Make the folder
+          ansible.builtin.file:
+            path: "{{ out }}"
+            state: directory
+            mode: "0755"
+
+        - name: Write beacon.toml
+          ansible.builtin.copy:
+            content: "{{ node_toml }}"
+            dest: "{{ out }}/beacon.toml"
+            mode: "0644"
+
+        - name: Write the system files
+          ansible.builtin.template:
+            src: "{{ item.src }}"
+            dest: "{{ out }}/{{ item.dest }}"
+            mode: "0644"
+          loop:
+            - {src: roles/chrony/templates/huddle.conf.j2, dest: chrony-huddle.conf}
+            - {src: roles/field_wifi/templates/huddle-field.nmconnection.j2, dest: huddle-field.nmconnection}
+            - {src: roles/base/templates/journald.conf.j2, dest: journald-huddle.conf}
