@@ -1,7 +1,4 @@
-"""The parts huddle-node keeps running on a node: Bluetooth, the field network, the beacon, the UWB anchor, the clock
-and the certificate. Each starts, says how it is when checked (once a minute) and fixes what it can; a process that
-stops is started again. Run by beacon/control/supervisor.py, as root.
-"""
+"""What huddle-node keeps running. Ansible configures the system; each part here starts, checks and repairs."""
 
 from __future__ import annotations
 
@@ -22,10 +19,10 @@ from typing import Any
 import aiohttp
 import cbor2
 
-from beacon import wifi
-from beacon.config import Config
+from beacon import uwb, wifi
+from beacon.config import Config, UwbRole, UwbSection, WifiSection
 from beacon.control import system
-from beacon.uwb import UCI_BRIDGE, ReplyStats, UwbConfig
+from beacon.uwb import UCI_BRIDGE, ReplyStats
 
 log = logging.getLogger("huddle-node")
 
@@ -33,7 +30,6 @@ BEACON_USER = "huddle-beacon"
 CERT_WARN_DAYS = 14
 UWB_LOG_DIR = Path("/var/log/huddle-node")
 STATE_FILE = Path("/var/lib/huddle-node/state.json")
-"""choices made from the panel that outlive a reboot (UWB on or off)"""
 FAILED_PCT_WARN = 20.0
 
 
@@ -107,28 +103,26 @@ class Bluetooth(Part):
 
 
 class Network(Part):
-    """The field network: hosted by the initiator, joined by the rest (beacon/wifi.py)."""
-
     name = "wifi"
 
-    def __init__(self, config: wifi.WifiConfig) -> None:
-        self.config = config
+    def __init__(self, settings: WifiSection, hosting: bool, address: str) -> None:
+        self.settings = settings
+        self.hosting = hosting
+        self.address = address
 
     async def start(self) -> None:
-        try:
-            for line in await asyncio.to_thread(wifi.apply, self.config):
-                log.info("wifi: %s", line)
-        except subprocess.CalledProcessError:  # a client with the host out of range (yet): the checks join later
-            log.info("wifi: field network not up here yet; checking every minute")
+        # The host may not be up yet at boot; the checks keep trying.
+        with contextlib.suppress(subprocess.CalledProcessError):
+            log.info("wifi: %s", await asyncio.to_thread(wifi.ensure, self.settings, self.hosting))
 
     async def restart(self) -> str:
         await _shell(["nmcli", "connection", "up", wifi.PROFILE])
         return "field network brought up again"
 
     async def check(self) -> Health:
-        found = await asyncio.to_thread(wifi.ensure, self.config)
-        on = await asyncio.to_thread(wifi.on_field, self.config)
-        return Health(on, found, {"role": self.config.role.value, "address": self.config.address})
+        found = await asyncio.to_thread(wifi.ensure, self.settings, self.hosting)
+        on = await asyncio.to_thread(wifi.on_field, self.settings)
+        return Health(on, found, {"role": "ap" if self.hosting else "client", "address": self.address})
 
 
 class Process(Part):
@@ -255,7 +249,7 @@ class Beacon(Process):
         self.last_status: dict[str, Any] = {}
 
     async def status(self) -> dict[str, Any] | None:
-        url = f"http://127.0.0.1:{self.config.dev_port}/status"
+        url = f"http://127.0.0.1:{self.config.beacon.dev_port}/status"
         try:
             timeout = aiohttp.ClientTimeout(total=5)
             async with aiohttp.ClientSession(timeout=timeout) as session, session.get(url) as response:
@@ -294,21 +288,25 @@ class Beacon(Process):
 
 
 class Anchor(Process):
-    """The UWB anchor. The initiator's output is counted per responder; its log goes to /var/log/huddle-node."""
-
-    def __init__(self, config: UwbConfig, log_dir: Path = UWB_LOG_DIR, state_file: Path = STATE_FILE) -> None:
+    def __init__(
+        self,
+        settings: UwbSection,
+        log_dir: Path = UWB_LOG_DIR,
+        state_file: Path = STATE_FILE,
+        usb_devices: Path = system.USB_DEVICES,
+    ) -> None:
         self.stats = ReplyStats()
         self.log_dir = log_dir
         self.state_file = state_file
+        self.usb_devices = usb_devices
         self._log: Any = None
-        super().__init__(
-            "uwb", config.command(), user=config.user, on_line=self._line, start_delay_s=config.start_delay_s
-        )
-        self.config = config
-        self.enabled = load_state(state_file).get("uwb_enabled", config.enabled)
+        command = uwb.command(settings)
+        super().__init__("uwb", command, user=settings.user, on_line=self._line, start_delay_s=settings.start_delay_s)
+        self.settings = settings
+        # The panel's on/off outlives a reboot; the config only says how a fresh node starts.
+        self.enabled = load_state(state_file).get("uwb_enabled", settings.enabled)
 
     async def switch(self, on: bool) -> str:
-        """On or off from the panel; remembered across reboots (config's `enabled` is the default)."""
         state = load_state(self.state_file)
         state["uwb_enabled"] = on
         save_state(self.state_file, state)
@@ -326,8 +324,9 @@ class Anchor(Process):
     async def start(self) -> None:
         if not self.enabled:
             return
-        with contextlib.suppress(subprocess.CalledProcessError, FileNotFoundError):
-            await _shell(["systemctl", "stop", UCI_BRIDGE])  # it holds /dev/uci0
+        if not self.settings.over_usb:
+            with contextlib.suppress(subprocess.CalledProcessError, FileNotFoundError):
+                await _shell(["systemctl", "stop", UCI_BRIDGE])  # it holds /dev/uci0
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self._log = (self.log_dir / f"uwb-{time.strftime('%Y%m%d-%H%M%S')}.log").open("a", encoding="utf-8")
         await super().start()
@@ -340,14 +339,17 @@ class Anchor(Process):
     async def check(self) -> Health:
         if not self.enabled:
             return Health(True, "off (switch on from the panel)", {"enabled": False})
+        if self.settings.over_usb and not system.usb_device_present(system.FT4222, self.usb_devices):
+            return Health(False, "no FT4222 board on USB: check the cable and the Zero's USB (not PWR) port")
         health = await super().check()
         if self._log:
             self._log.flush()
-        if not (health.ok and self.config.initiator):
+        if not (health.ok and self.settings.role is UwbRole.INITIATOR):
             return health
         replies = self.stats.take()
         bad = sorted(mac for mac, r in replies.items() if r["failed_pct"] > FAILED_PCT_WARN)
-        missing = sorted(set(self.config.responders) - {m.lower().removeprefix("0x")[-2:] for m in replies})
+        heard = {int(mac, 16) for mac in replies}
+        missing = sorted(m for m in self.settings.responders if int(m.replace(":", ""), 16) not in heard)
         detail = "replies fine" if not (bad or missing) else f"bad: {bad or '-'}, silent: {missing or '-'}"
         return Health(not (bad or missing), detail, {**health.data, "replies": replies})
 
@@ -363,8 +365,6 @@ class Anchor(Process):
 
 
 class Certificate(Part):
-    """Phones refuse a beacon whose certificate has expired: warn two weeks ahead."""
-
     name = "certificate"
 
     def __init__(self, compact_cert_file: Path, now: Callable[[], float] = time.time) -> None:
@@ -385,39 +385,11 @@ class Certificate(Part):
 
 
 class TimeSync(Part):
-    """chrony on the field network: the main node serves time (from the internet when it has it, else its own
-    clock), the others follow it. So every node's clock agrees with the main's, and the panel can set the main's from
-    a phone. Config in /etc/chrony/conf.d/huddle.conf; chrony restarts when it changes."""
-
     name = "clock"
-    CONF = Path("/etc/chrony/conf.d/huddle.conf")
     WARN_MS = 100.0
 
-    def __init__(self, main: bool, main_address: str, subnet: str, conf: Path = CONF) -> None:
-        self.main = main
-        self.conf = conf
-        if main:
-            lines = [  # chrony takes no comment after a directive: they go on their own lines
-                f"allow {subnet}",
-                "# serve time even with no internet (its own clock)",
-                "local stratum 8",
-                "# a clock set from the panel jumps at once",
-                "makestep 1 -1",
-            ]
-        else:
-            lines = [f"server {main_address} iburst prefer minpoll 4 maxpoll 6", "makestep 1 -1"]
-        self.text = "# written by huddle-node (beacon/control/parts.py)\n" + "\n".join(lines) + "\n"
-
-    async def start(self) -> None:
-        if not shutil.which("chronyc"):
-            log.warning("clock: chrony is not installed; the clocks are not kept in line")
-            return
-        current = self.conf.read_text() if self.conf.exists() else ""
-        if current != self.text:
-            self.conf.parent.mkdir(parents=True, exist_ok=True)
-            self.conf.write_text(self.text)
-            await _shell(["systemctl", "restart", "chrony"])
-            log.info("clock: chrony configured (%s)", "serving time" if self.main else "following the main node")
+    def __init__(self, serving: bool) -> None:
+        self.serving = serving
 
     async def check(self) -> Health:
         clock = await asyncio.to_thread(system.read_clock)
@@ -425,11 +397,10 @@ class TimeSync(Part):
             if not shutil.which("chronyc"):
                 return Health(False, "chrony is not installed")
             with contextlib.suppress(subprocess.CalledProcessError):
-                await self.start()  # rewrites the config if it changed
                 await _shell(["systemctl", "restart", "chrony"])
             return Health(False, "chrony was not answering: restarted")
         data = clock.model_dump()
-        if self.main:
+        if self.serving:
             return Health(True, f"serving time; source: {clock.source}", data)
         ok = clock.synced and abs(clock.offset_ms) < self.WARN_MS and clock.source != "this node's own clock"
         return Health(ok, f"{clock.offset_ms:+.1f} ms from {clock.source}", data)

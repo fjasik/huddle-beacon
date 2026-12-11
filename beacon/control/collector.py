@@ -1,10 +1,5 @@
-"""The main node's collector: every 10 s it asks each node for its telemetry over the node API (mutual TLS) and
-pings it, and keeps two hours of history for the panel. It also relays the panel's log requests and actions.
-
-Who the nodes are comes from the beacon's roster (the beacons already know each other); each node's API is on the
-same address as its beacon, port 8450 + its ID. The clock offset is measured like NTP: the node's clock against the
-middle of the request's round trip.
-"""
+"""The reference node's view of the others: telemetry and pings every few seconds, two hours of history, and the
+panel's log requests and actions passed on, all over the node API (mutual TLS)."""
 
 from __future__ import annotations
 
@@ -17,11 +12,9 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
 
 import aiohttp
 
-from beacon.config import node_api_port
 from beacon.control import system
 from beacon.control.models import (
     ActionRequest,
@@ -35,7 +28,6 @@ from beacon.control.models import (
     Telemetry,
 )
 from beacon.net.client import _server_identity
-from beacon.wifi import SUBNET
 
 log = logging.getLogger("huddle-node")
 
@@ -57,25 +49,6 @@ class Target:
         return f"https://{self.host}:{self.port}"
 
 
-def targets_from(
-    roster: list[dict[str, Any]], self_id: int, port_of: Callable[[int], int] = node_api_port
-) -> list[Target]:
-    """The other nodes, from the beacon's roster: [{"beacon": "beacon-2", "url": "https://10.42.0.2:8442"}, ...].
-    A beacon listed at several addresses (field network and home network) is reached at its field one."""
-    found: dict[int, Target] = {}
-    for entry in roster:
-        name, url = str(entry.get("beacon", "")), str(entry.get("url", ""))
-        if not name.startswith("beacon-") or not url:
-            continue
-        beacon_id = int(name.removeprefix("beacon-"))
-        host = urlsplit(url).hostname
-        if beacon_id == self_id or not host:
-            continue
-        if beacon_id not in found or host.startswith(f"{SUBNET}."):
-            found[beacon_id] = Target(beacon_id, host, port_of(beacon_id))
-    return [found[k] for k in sorted(found)]
-
-
 class NodeRefused(Exception):
     pass
 
@@ -85,16 +58,14 @@ class Collector:
         self,
         self_id: int,
         local: Callable[[], Telemetry],
-        roster: Callable[[], list[dict[str, Any]]],
+        targets: list[Target],
         client_ssl: ssl.SSLContext,
         interval_s: float = 10.0,
         pinger: Callable[[str], Ping] = system.ping,
-        port_of: Callable[[int], int] = node_api_port,
     ) -> None:
-        self.port_of = port_of
         self.self_id = self_id
         self.local = local
-        self.roster = roster
+        self.targets = targets
         self.client_ssl = client_ssl
         self.interval_s = interval_s
         self.pinger = pinger
@@ -118,9 +89,6 @@ class Collector:
             if response.status != 200:
                 raise NodeRefused(f"{target.name}: {response.status} {await response.text()}")
             return await response.json()
-
-    def targets(self) -> list[Target]:
-        return targets_from(self.roster(), self.self_id, self.port_of)
 
     async def _one(self, target: Target) -> NodeView:
         ping_task = asyncio.create_task(asyncio.to_thread(self.pinger, target.host))
@@ -172,7 +140,7 @@ class Collector:
                 telemetry=mine,
             )
         ]
-        views += await asyncio.gather(*(self._one(t) for t in self.targets()))
+        views += await asyncio.gather(*(self._one(t) for t in self.targets))
         now = int(time.time() * 1000)
         for view in views:
             self.views[view.beacon_id] = view
@@ -204,10 +172,10 @@ class Collector:
         )
 
     def _target(self, beacon_id: int) -> Target:
-        for target in self.targets():
+        for target in self.targets:
             if target.beacon_id == beacon_id:
                 return target
-        raise NodeRefused(f"beacon-{beacon_id} is not in the roster")
+        raise NodeRefused(f"beacon-{beacon_id} is not in control.nodes")
 
     async def logs(self, beacon_id: int, part: LogPart, lines: int) -> Logs:
         body = await self._call(self._target(beacon_id), "GET", "/logs", params={"part": part.value, "lines": lines})

@@ -1,16 +1,4 @@
-"""huddle-node: everything a field node runs, started at power-up and watched.
-
-    sudo python -m beacon supervise --config /etc/huddle-beacon/beacon.toml     # what huddle-node.service runs
-
-Parts (beacon/control/parts.py), in order: Bluetooth on, the field network, the clock (chrony), the beacon, the UWB
-anchor, the certificate. Every minute each is checked and, where it can be, fixed. On top:
-
-- the node API (beacon/control/node_api.py), port 8450 + ID, mutual TLS: telemetry, logs, actions;
-- on the main node, the collector (beacon/control/collector.py): every node's telemetry and pings every 10 s;
-- the panel (beacon/control/panel.py), port 8500: the page a phone opens.
-
-Runs as root: it changes the network, the radio and services, and starts the parts as their own users.
-"""
+"""huddle-node: runs a node's parts, checks them every minute, and serves the node API and the panel."""
 
 from __future__ import annotations
 
@@ -27,9 +15,9 @@ from typing import Any
 
 from aiohttp import web
 
-from beacon.config import Config
+from beacon.config import NODE_API_PORT_BASE, Config, ConfigError
 from beacon.control import system
-from beacon.control.collector import Collector
+from beacon.control.collector import Collector, Target
 from beacon.control.models import (
     Action,
     ActionRequest,
@@ -56,7 +44,6 @@ from beacon.control.parts import (
     TimeSync,
 )
 from beacon.trust.certs import PeerIdentity, tls_context
-from beacon.wifi import SUBNET, field_address
 
 log = logging.getLogger("huddle-node")
 
@@ -66,16 +53,22 @@ BEACON_PREFIX = "beacon | "
 
 def build_parts(config: Config, config_path: Path) -> list[Part]:
     parts: list[Part] = []
-    if config.ble:
+    if config.ble.enabled:
         parts.append(Bluetooth())
-    if config.wifi:
-        parts.append(Network(config.wifi))
-        parts.append(TimeSync(config.is_main, field_address(config.control.main_id), f"{SUBNET}.0/24"))
-    parts.append(Beacon(config, config_path))
-    if config.uwb:
-        parts.append(Anchor(config.uwb))
-    parts.append(Certificate(config.compact_cert_file))
+    if config.wifi.enabled:
+        parts.append(Network(config.wifi, config.is_reference, config.address_of(config.node.id)))
+    if config.clock.enabled:
+        parts.append(TimeSync(serving=config.is_reference))
+    if config.beacon.enabled:
+        parts.append(Beacon(config, config_path))
+    # The anchor exists even when disabled, so the panel can switch it on.
+    parts.append(Anchor(config.uwb))
+    parts.append(Certificate(config.trust.compact_cert_file))
     return parts
+
+
+def targets(config: Config) -> list[Target]:
+    return [Target(n, config.address_of(n), NODE_API_PORT_BASE + n) for n in config.control.nodes]
 
 
 def _later(command: str, seconds: int = 3) -> list[str]:
@@ -95,10 +88,9 @@ class Supervisor:
         self.checked_at = 0.0
         self._telemetry: Telemetry | None = None
         self.collector: Collector | None = None
-        if config.is_main and client_ssl is not None:
-            self.collector = Collector(
-                config.beacon_id, self.telemetry, self.roster, client_ssl, config.control.collect_interval_s
-            )
+        if config.is_reference and client_ssl is not None:
+            interval = config.control.collect_interval_s
+            self.collector = Collector(config.node.id, self.telemetry, targets(config), client_ssl, interval)
 
     def part(self, name: str) -> Part | None:
         return next((p for p in self.parts if p.name == name), None)
@@ -131,17 +123,20 @@ class Supervisor:
     async def refresh_telemetry(self) -> None:
         sys_info = await asyncio.to_thread(system.read_system)
         wifi_link = None
-        if self.config.wifi:
+        if self.config.wifi.enabled:
+            address = self.config.address_of(self.config.node.id)
             with contextlib.suppress(subprocess.CalledProcessError, FileNotFoundError, OSError):
-                wifi_link = await asyncio.to_thread(system.read_wifi, self.config.wifi)
+                wifi_link = await asyncio.to_thread(
+                    system.read_wifi, self.config.wifi, self.config.is_reference, address
+                )
         clock_health = self.health.get("clock")
         clock = None
         if clock_health and clock_health.data.get("stratum") is not None:
             clock = Clock.model_validate(clock_health.data)
         self._telemetry = Telemetry(
             node=self.name,
-            beacon_id=self.config.beacon_id,
-            main=self.config.is_main,
+            beacon_id=self.config.node.id,
+            main=self.config.is_reference,
             ok=all(h.ok for h in self.health.values()),
             parts={n: PartHealth(ok=h.ok, detail=h.detail, data=h.data) for n, h in self.health.items()},
             system=sys_info,
@@ -172,13 +167,8 @@ class Supervisor:
         now = {"clock_unix_ms": int(time.time() * 1000)}
         return self._telemetry.model_copy(update={"system": self._telemetry.system.model_copy(update=now)})
 
-    def roster(self) -> list[dict[str, Any]]:
-        beacon = self.part("beacon")
-        status = beacon.last_status if isinstance(beacon, Beacon) else {}
-        roster: list[dict[str, Any]] = status.get("roster", [])
-        return roster
-
     def is_revoked(self, peer: PeerIdentity) -> bool:
+        # Only a node with a beacon hears the venue's revocations.
         beacon = self.part("beacon")
         return isinstance(beacon, Beacon) and peer.name in beacon.last_status.get("revoked", [])
 
@@ -227,7 +217,7 @@ class Supervisor:
         mine = self.telemetry()
         view = NodeView(
             node=self.name,
-            beacon_id=self.config.beacon_id,
+            beacon_id=self.config.node.id,
             address="this node",
             reachable=True,
             seen_s_ago=0.0,
@@ -241,7 +231,7 @@ class Supervisor:
         )
 
     async def node_logs(self, beacon_id: int, part: LogPart, lines: int) -> Logs:
-        if beacon_id == self.config.beacon_id:
+        if beacon_id == self.config.node.id:
             return Logs(node=self.name, part=part, lines=await self.logs(part, lines))
         if not self.collector:
             raise RuntimeError("only the main node reaches the others")
@@ -249,7 +239,7 @@ class Supervisor:
 
     async def node_act(self, request: PanelAction) -> Result:
         action = ActionRequest(action=request.action, part=request.part)
-        if request.node == self.config.beacon_id:
+        if request.node == self.config.node.id:
             return await self.act(action, by="panel")
         if not self.collector:
             raise RuntimeError("only the main node reaches the others")
@@ -293,20 +283,24 @@ async def _serve(app: web.Application, port: int, ssl_context: Any = None) -> we
 
 async def supervise(config_path: Path) -> None:
     config = Config.load(config_path)
-    server_ssl = tls_context(True, config.cert_file, config.key_file, config.ca_file)
-    client_ssl = tls_context(False, config.cert_file, config.key_file, config.ca_file)
+    problems = config.problems_on(system.board_model())
+    if problems:
+        raise ConfigError("\n".join(problems))
+    trust, control = config.trust, config.control
+    server_ssl = tls_context(True, trust.cert_file, trust.key_file, trust.ca_file)
+    client_ssl = tls_context(False, trust.cert_file, trust.key_file, trust.ca_file)
     supervisor = Supervisor(config, build_parts(config, config_path), client_ssl)
     await supervisor.refresh_telemetry()
-    runners = [
-        await _serve(build_node_api(supervisor, config.beacon_id), config.api_port, server_ssl),
-        await _serve(build_panel(supervisor), config.control.panel_port),
-    ]
+    runners = [await _serve(build_node_api(supervisor, config.node.id), control.api_port, server_ssl)]
+    if control.panel:
+        runners.append(await _serve(build_panel(supervisor), control.panel_port))
     log.info(
-        "%s: node API on %d (mutual TLS), panel on %d%s",
+        "%s (%s): node API on %d (mutual TLS)%s%s",
         config.name,
-        config.api_port,
-        config.control.panel_port,
-        ", collecting from the other nodes" if supervisor.collector else "",
+        config.node.profile,
+        control.api_port,
+        f", panel on {control.panel_port}" if control.panel else "",
+        f", collecting from nodes {control.nodes}" if supervisor.collector else "",
     )
     if not config.control.pin_hash:
         log.warning("no PIN set ([control] pin_hash): the panel refuses every action")

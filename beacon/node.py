@@ -11,7 +11,7 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from beacon.config import Config
+from beacon.config import Config, field_address
 from beacon.ingest import Ingest
 from beacon.net.client import HttpPeerLink
 from beacon.net.server import build_dev_app, build_peer_app
@@ -34,20 +34,21 @@ log = logging.getLogger(__name__)
 class Node:
     def __init__(self, config: Config) -> None:
         self.config = config
-        self.key = read_key(config.key_file)
-        venue_pub = bytes.fromhex(config.venue_pub_file.read_text().strip())
-        me = verify_compact(config.compact_cert_file.read_bytes(), venue_pub, int(time.time()))
-        if me.pub != self.key.pub or me.role is not Role.BEACON or me.id != config.beacon_id:
-            raise ValueError(f"{config.compact_cert_file} is not beacon-{config.beacon_id}'s certificate for this key")
+        trust, beacon = config.trust, config.beacon
+        self.key = read_key(trust.key_file)
+        venue_pub = bytes.fromhex(trust.venue_pub_file.read_text().strip())
+        me = verify_compact(trust.compact_cert_file.read_bytes(), venue_pub, int(time.time()))
+        if me.pub != self.key.pub or me.role is not Role.BEACON or me.id != config.node.id:
+            raise ValueError(f"{trust.compact_cert_file} is not {config.name}'s certificate for this key")
         self.trust = Trust(venue_pub, me)
 
-        config.data_dir.mkdir(parents=True, exist_ok=True)
-        self.store = Store(config.data_dir / "huddle.db")
+        beacon.data_dir.mkdir(parents=True, exist_ok=True)
+        self.store = Store(beacon.data_dir / "huddle.db")
         self.ingest = Ingest(self.store, venue=self.trust)
         self.engine = SyncEngine(self.store, self.ingest)
-        self.peers = PeerTable(config.peers)
-        self.port = config.port
-        self.dev_port = config.dev_port
+        self.peers = PeerTable(beacon.peers)
+        self.port = beacon.port
+        self.dev_port = beacon.dev_port
         self.started = time.monotonic()
         self._session: aiohttp.ClientSession | None = None
         self._runners: list[web.AppRunner] = []
@@ -57,8 +58,8 @@ class Node:
             self.engine,
             self.peers,
             link_to=lambda url: HttpPeerLink(self._client(), url, self.trust.is_revoked),
-            interval_s=config.gossip_interval_s,
-            fanout=config.gossip_fanout,
+            interval_s=beacon.gossip_interval_s,
+            fanout=beacon.gossip_fanout,
         )
         self.trust.on_roster.append(self._roster_changed)
         self.trust.on_revoke.append(self._revoked)
@@ -67,23 +68,28 @@ class Node:
         self.ingest.subscribe(self.gossiper.on_new)
         self.phones = PhoneHub(self.store, self.ingest, self.key, me, self.engine.digest)
         self.ingest.subscribe(self.phones.on_new)
-        self.phone_listeners: list[PhoneListener] = []
-        if config.phone_port is not None:
-            self.phone_listeners.append(WsListener(self.phones, config.phone_host, config.phone_port))
-        if config.ble:
+        self.phone_listeners: list[PhoneListener] = [WsListener(self.phones, beacon.phone_host, beacon.phone_port)]
+        if config.ble.enabled:
             from beacon.phone.gatt import BleGatt  # needs dbus-fast and BlueZ: Linux only
             from beacon.phone.l2cap import L2capListener
 
-            gatt = BleGatt(config.venue_id, config.beacon_id, config.ble_psm, config.ble_adapter)
-            self.phone_listeners.append(L2capListener(self.phones, config.ble_psm, gatt))
+            ble = config.ble
+            gatt = BleGatt(config.node.venue_id, config.node.id, ble.psm, ble.adapter)
+            self.phone_listeners.append(L2capListener(self.phones, ble.psm, gatt))
 
     @property
     def advertise_url(self) -> str:
-        return self.config.advertise_url or f"https://{self.config.host}:{self.port}"
+        # The port is only known once listening: 0 in the config picks a free one.
+        host = field_address(self.config.node.id) if self.config.wifi.enabled else self.config.beacon.host
+        return self.config.beacon.advertise_url or f"https://{host}:{self.port}"
+
+    def _tls(self, server: bool) -> Any:
+        trust = self.config.trust
+        return tls_context(server, trust.cert_file, trust.key_file, trust.ca_file)
 
     def _client(self) -> aiohttp.ClientSession:
         if self._session is None:
-            ssl = tls_context(False, self.config.cert_file, self.config.key_file, self.config.ca_file)
+            ssl = self._tls(server=False)
             self._session = aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl))
         return self._session
 
@@ -104,9 +110,9 @@ class Node:
 
     async def start(self, gossip: bool = True) -> None:
         """`gossip=False` leaves out the periodic rounds and roster refresh (tests drive them); pushes still happen."""
-        peer_ssl = tls_context(True, self.config.cert_file, self.config.key_file, self.config.ca_file)
-        self.port = await self._serve(build_peer_app(self), self.config.host, self.config.port, peer_ssl)
-        self.dev_port = await self._serve(build_dev_app(self), "127.0.0.1", self.config.dev_port, None)
+        beacon = self.config.beacon
+        self.port = await self._serve(build_peer_app(self), beacon.host, beacon.port, self._tls(server=True))
+        self.dev_port = await self._serve(build_dev_app(self), "127.0.0.1", beacon.dev_port, None)
         for listener in self.phone_listeners:
             await listener.start()
         me = self.trust.me
@@ -126,8 +132,8 @@ class Node:
         for listener in self.phone_listeners:
             log.info("phones connect at %s", listener.address)
         self.announce()
-        if self.config.mdns:
-            self._discovery = Discovery(me.name, me.venue_id, self.config.host, self.port, self._found)
+        if self.config.beacon.mdns:
+            self._discovery = Discovery(me.name, me.venue_id, self.config.beacon.host, self.port, self._found)
             try:
                 await self._discovery.start()
             except OSError as err:
@@ -154,10 +160,10 @@ class Node:
         if (
             current is not None
             and current.url == self.advertise_url
-            and time.time() - current.ts / 1000 < self.config.roster_interval_s
+            and time.time() - current.ts / 1000 < self.config.beacon.roster_interval_s
         ):
             return
-        payload = {"beacon_id": self.config.beacon_id, "url": self.advertise_url, "cert": self.trust.me.wire}
+        payload = {"beacon_id": self.config.node.id, "url": self.advertise_url, "cert": self.trust.me.wire}
         body = VenueBody(
             VenueType.BEACON,
             self.key.pub,
@@ -169,7 +175,7 @@ class Node:
 
     async def _refresh_roster(self) -> None:
         while True:
-            await asyncio.sleep(self.config.roster_interval_s)
+            await asyncio.sleep(self.config.beacon.roster_interval_s)
             self.announce()
 
     async def stop(self) -> None:
@@ -191,7 +197,7 @@ class Node:
         summary = self.store.summary()
         return {
             "beacon": self.config.name,
-            "venue_id": self.config.venue_id,
+            "venue_id": self.config.node.venue_id,
             "key": self.key.pub.hex(),
             "url": self.advertise_url,
             "uptime_s": round(time.monotonic() - self.started),

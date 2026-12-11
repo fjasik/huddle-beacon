@@ -11,7 +11,7 @@ Layout under data/local/: venue/ (the operator's venue key and CA; venue/operato
 beacon's key, certificates and database), nodeN.toml. Node N: peers over mutual TLS on 844N, status page and dev
 API on http://127.0.0.1:854N/, phones (dev CLI, emulators at 10.0.2.2) on ws://127.0.0.1:864N/. With --lan the peer
 and phone ports listen on every interface and the roster gives this PC's network address, so phones and beacons on
-Pis (tools/provision.py) can join.
+Pis can join.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import sys
 import time
 from pathlib import Path
 
-from beacon.config import PEER_PORT_BASE, PHONE_PORT_BASE, ports, render
+from beacon.config import PEER_PORT_BASE, PHONE_PORT_BASE, Profile, render
 from beacon.trust.certs import Role
 from beacon.trust.provision import init_venue, load_venue, provision
 
@@ -52,28 +52,32 @@ def setup(count: int, venue_id: int, interval: float, mdns: bool, lan: bool = Fa
         node_dir = LOCAL / f"node{i}"
         if not (node_dir / "beacon.key").exists():
             provision(venue, Role.BEACON, i, node_dir, ["127.0.0.1", "localhost"])
-        values: dict[str, object] = {
-            "beacon_id": i,
-            "venue_id": venue.venue_id,
-            **ports(i),
-            "phone_host": "0.0.0.0" if lan else "127.0.0.1",
+        beacon: dict[str, object] = {
             "host": "0.0.0.0" if address else "127.0.0.1",
-        }
-        if address:
-            values["advertise_url"] = f"https://{address}:{PEER_PORT_BASE + i}"
-        values |= {
+            "phone_host": "0.0.0.0" if lan else "127.0.0.1",
             "data_dir": f"node{i}",
             "peers": [f"https://127.0.0.1:{PEER_PORT_BASE + j}" for j in range(1, count + 1) if j != i],
-            "key_file": f"node{i}/beacon.key",
-            "cert_file": f"node{i}/beacon.crt",
-            "compact_cert_file": f"node{i}/beacon.cert",
-            "ca_file": "venue/venue-ca.crt",
-            "venue_pub_file": "venue/venue.pub",
             "mdns": mdns,
             "gossip_interval_s": interval,
         }
+        if address:
+            beacon["advertise_url"] = f"https://{address}:{PEER_PORT_BASE + i}"
+        settings = {
+            "node": {"profile": Profile.REFERENCE if i == 1 else Profile.FULL, "id": i, "venue_id": venue.venue_id},
+            "wifi": {"enabled": False},
+            "ble": {"enabled": False},
+            "beacon": beacon,
+            "uwb": {"enabled": False},
+            "trust": {
+                "key_file": f"node{i}/beacon.key",
+                "cert_file": f"node{i}/beacon.crt",
+                "compact_cert_file": f"node{i}/beacon.cert",
+                "ca_file": "venue/venue-ca.crt",
+                "venue_pub_file": "venue/venue.pub",
+            },
+        }
         path = LOCAL / f"node{i}.toml"
-        path.write_text(render(values), encoding="utf-8")
+        path.write_text(render(settings), encoding="utf-8")
         configs.append(path)
     return configs
 

@@ -43,26 +43,36 @@ def make_venue(tmp: Path) -> Venue:
     return init_venue(tmp / "venue", venue_id=3)
 
 
-def node_config(venue: Venue, tmp: Path, beacon_id: int, **overrides: Any) -> Config:
-    """A beacon with its own key and certificates, on OS-chosen ports, peers added after start."""
+def node_config(venue: Venue, tmp: Path, beacon_id: int, **beacon: Any) -> Config:
+    """A beacon with its own key and certificates, on free ports; `beacon` overrides its [beacon] settings."""
     node_dir = tmp / f"n{beacon_id}"
     if not (node_dir / "beacon.key").exists():
         provision(venue, Role.BEACON, beacon_id, node_dir, ["127.0.0.1"])
-    settings: dict[str, Any] = {
-        "beacon_id": beacon_id,
-        "venue_id": venue.venue_id,
-        "port": 0,
-        "dev_port": 0,
-        "host": "127.0.0.1",
-        "data_dir": node_dir,
-        "key_file": node_dir / "beacon.key",
-        "cert_file": node_dir / "beacon.crt",
-        "compact_cert_file": node_dir / "beacon.cert",
-        "ca_file": venue.ca_file,
-        "venue_pub_file": venue.pub_file,
-        **overrides,
-    }
-    return Config(**settings)
+    profile = "reference" if beacon_id == 1 else "full"
+    return Config.from_mapping(
+        {
+            "node": {"profile": profile, "id": beacon_id, "venue_id": venue.venue_id},
+            "wifi": {"enabled": False},
+            "ble": {"enabled": False},
+            "uwb": {"enabled": False},
+            "beacon": {
+                "host": "127.0.0.1",
+                "phone_host": "127.0.0.1",
+                "port": 0,
+                "dev_port": 0,
+                "phone_port": 0,
+                "data_dir": str(node_dir),
+                **beacon,
+            },
+            "trust": {
+                "key_file": str(node_dir / "beacon.key"),
+                "cert_file": str(node_dir / "beacon.crt"),
+                "compact_cert_file": str(node_dir / "beacon.cert"),
+                "ca_file": str(venue.ca_file),
+                "venue_pub_file": str(venue.pub_file),
+            },
+        }
+    )
 
 
 # --- an in-memory beacon and phone transport ---

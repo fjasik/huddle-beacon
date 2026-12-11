@@ -15,33 +15,35 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from openapi_spec_validator import validate
 
-from beacon.config import Config, ControlConfig, check_pin, hash_pin, render
+from beacon.config import Config, UwbSection, check_pin, hash_pin
 from beacon.control import system
-from beacon.control.collector import Collector, targets_from
+from beacon.control.collector import Collector, Target
 from beacon.control.models import ActionRequest, LogPart, PanelAction, Ping, Result, Telemetry
 from beacon.control.node_api import build_node_api
 from beacon.control.panel import PinGuard, build_panel
-from beacon.control.parts import Anchor, Beacon, Bluetooth, Certificate, Health, Part, Process, TimeSync
+from beacon.control.parts import Anchor, Beacon, Bluetooth, Certificate, Health, Part, Process
 from beacon.control.supervisor import Supervisor
 from beacon.trust.certs import PeerIdentity, Role, tls_context
 from beacon.trust.provision import provision
-from beacon.uwb import ReplyStats, UwbConfig
+from beacon.uwb import ReplyStats, command
 from tests.helpers import make_venue, node_config
 
 # --- the UWB anchor ---
 
 
-def test_the_initiator_polls_its_responders_and_waits_for_them_at_power_up() -> None:
-    uwb = UwbConfig.from_toml({"mac": "00:a1", "initiator": True, "responders": ["a3", "a4"]})
-    command = uwb.command()
-    assert "--mac=00:a1" in command and "--role-per-round=[(0, init)]" in command
-    assert "--dest-per-round=[ (0, [(0xa3,), (0xa4,)]) ]" in command and command[-1] == "--is-time-ref"
-    assert uwb.start_delay_s == 30.0
+INITIATOR = {"mac": "00:a1", "role": "initiator", "time_reference": True, "responders": ["00:a3", "00:a4"]}
 
 
-def test_a_responder_only_answers() -> None:
-    uwb = UwbConfig.from_toml({"mac": "00:a3"})
-    assert uwb.command()[-1] == "--role-per-round=[(0, resp)]" and uwb.start_delay_s == 0
+def test_the_initiator_polls_its_responders_and_keeps_time() -> None:
+    args = command(UwbSection.model_validate(INITIATOR))
+    assert "--mac=00:a1" in args and "--role-per-round=[(0, init)]" in args
+    assert "--dest-per-round=[ (0, [(0xa3,), (0xa4,)]) ]" in args and args[-1] == "--is-time-ref"
+
+
+def test_a_responder_only_answers_with_the_shared_session_settings() -> None:
+    args = command(UwbSection.model_validate({"mac": "00:a3", "port": "ftdi://FT4222", "session": {"channel": 5}}))
+    assert args[1:3] == ["-p", "ftdi://FT4222"] and "--channel=5" in args and "--session=42" in args
+    assert args[-1] == "--role-per-round=[(0, resp)]"
 
 
 def test_reply_stats_count_failed_slots_per_responder_and_start_again() -> None:
@@ -57,8 +59,8 @@ def test_reply_stats_count_failed_slots_per_responder_and_start_again() -> None:
 
 
 def _anchor(tmp_path: Path, **raw: Any) -> Anchor:
-    uwb = UwbConfig.from_toml({"mac": "00:a1", "initiator": True, "responders": ["a3", "a4"], **raw})
-    anchor = Anchor(uwb, log_dir=tmp_path / "logs", state_file=tmp_path / "state.json")
+    uwb = UwbSection.model_validate({**INITIATOR, **raw})
+    anchor = Anchor(uwb, log_dir=tmp_path / "logs", state_file=tmp_path / "state.json", usb_devices=tmp_path / "usb")
     anchor.process = SimpleNamespace(returncode=None, pid=1)  # type: ignore[assignment]
     return anchor
 
@@ -68,7 +70,7 @@ async def test_the_initiator_reports_a_responder_that_mostly_fails_and_one_that_
     for line in ["mac address: 0xa3", "slot in error: 1"] * 3:
         anchor.stats.feed(line)
     health = await anchor.check()
-    assert not health.ok and health.detail == "bad: ['0xa3'], silent: ['a4']"
+    assert not health.ok and health.detail == "bad: ['0xa3'], silent: ['00:a4']"
     assert health.data["replies"]["0xa3"]["failed_pct"] == 100.0
 
 
@@ -114,30 +116,20 @@ async def test_stopping_ends_a_running_process() -> None:
 # --- config and PIN ---
 
 
-def _config(tmp_path: Path, **extra: object) -> Config:
-    values: dict[str, object] = {
-        "beacon_id": 1,
-        "venue_id": 5,
-        "port": 8441,
-        "dev_port": 8541,
-        "data_dir": "d",
-        "key_file": "k",
-        "cert_file": "c",
-        "compact_cert_file": "cc",
-        "ca_file": "ca",
-        "venue_pub_file": "v",
-        **extra,
-    }
-    path = tmp_path / "beacon.toml"
-    path.write_text(render(values), encoding="utf-8")
-    return Config.load(path)
+def _config(tmp_path: Path, **sections: dict[str, Any]) -> Config:
+    raw = {"node": {"profile": "reference", "id": 1, "venue_id": 5}, "uwb": {"enabled": False}, **sections}
+    return Config.from_mapping(raw, base=tmp_path)
 
 
-def test_the_uwb_and_control_tables_load(tmp_path: Path) -> None:
-    config = _config(tmp_path, beacon_id=2, uwb={"enabled": False, "mac": "00:a3"}, control={"main_id": 1})
-    assert config.uwb is not None and not config.uwb.enabled and config.uwb.mac == "00:a3"
-    assert not config.is_main and config.api_port == 8452 and config.control.panel_port == 8500
-    assert _config(tmp_path).is_main
+async def test_a_light_node_watching_a_missing_usb_board_says_so(tmp_path: Path) -> None:
+    anchor = _anchor(tmp_path, port="ftdi://FT4222", role="responder", time_reference=False, responders=[])
+    health = await anchor.check()
+    assert not health.ok and "no FT4222 board" in health.detail
+    board = tmp_path / "usb" / "1-1"
+    board.mkdir(parents=True)
+    (board / "idVendor").write_text("0403\n")
+    (board / "idProduct").write_text("601c\n")
+    assert (await anchor.check()).ok
 
 
 def test_a_pin_is_stored_hashed_and_checked() -> None:
@@ -299,17 +291,6 @@ def test_ping_summary_gives_loss_and_round_trips() -> None:
     assert system.parse_ping("3 packets transmitted, 0 received, 100% packet loss\n").rtt_avg_ms is None
 
 
-def test_the_collector_finds_the_other_nodes_in_the_roster() -> None:
-    roster = _status()["roster"]
-    roster.insert(1, {"beacon": "beacon-2", "url": "https://192.168.0.68:8442"})  # also on the home network
-    roster.append({"beacon": "beacon-3", "url": "https://192.168.0.69:8443"})
-    targets = targets_from(roster, self_id=1)
-    assert [(t.name, t.url) for t in targets] == [
-        ("beacon-2", "https://10.42.0.2:8452"),
-        ("beacon-3", "https://10.42.0.3:8453"),
-    ]
-
-
 # --- the supervisor ---
 
 
@@ -363,7 +344,7 @@ async def test_the_supervisor_checks_until_stopped_then_stops_its_parts(tmp_path
         async def stop(self) -> None:
             stopped.append(self.name)
 
-    config = _config(tmp_path, control={"check_interval_s": 0.01})
+    config = _config(tmp_path, control={"check_interval_s": 0.01, "nodes": [2]})
     supervisor = Supervisor(config, [Stoppable("a"), Stoppable("b")])
     stopping = asyncio.Event()
     task = asyncio.create_task(supervisor.run(stopping, first_check_s=0))
@@ -408,18 +389,22 @@ class FakeNode:
 
 async def _serve_node(config: Config, node: FakeNode, port: int) -> web.AppRunner:
     await node.supervisor.check_all()
-    runner = web.AppRunner(build_node_api(node, config.beacon_id))
+    runner = web.AppRunner(build_node_api(node, config.node.id))
     await runner.setup()
-    ssl = tls_context(True, config.cert_file, config.key_file, config.ca_file)
+    ssl = tls_context(True, config.trust.cert_file, config.trust.key_file, config.trust.ca_file)
     await web.TCPSite(runner, "127.0.0.1", port, ssl_context=ssl).start()
     return runner
 
 
-def _collector(config: Config, port: int, local: Telemetry) -> Collector:
-    roster = [{"beacon": "beacon-2", "url": "https://127.0.0.1:8442"}]
-    client = tls_context(False, config.cert_file, config.key_file, config.ca_file)
+def _collector(me: int, files: tuple[Path, Path, Path], port: int, local: Telemetry) -> Collector:
+    client = tls_context(False, *files)
     no_ping = Ping(sent=1, loss_pct=0, rtt_min_ms=1, rtt_avg_ms=1, rtt_max_ms=1, jitter_ms=0)
-    return Collector(config.beacon_id, lambda: local, lambda: roster, client, 10, lambda _: no_ping, lambda _: port)
+    return Collector(me, lambda: local, [Target(2, "127.0.0.1", port)], client, 10, lambda _: no_ping)
+
+
+def _as(config: Config, port: int, local: Telemetry) -> Collector:
+    trust = config.trust
+    return _collector(config.node.id, (trust.cert_file, trust.key_file, trust.ca_file), port, local)
 
 
 async def test_the_main_node_collects_reads_logs_and_acts_over_mutual_tls(tmp_path: Path) -> None:
@@ -430,7 +415,7 @@ async def test_the_main_node_collects_reads_logs_and_acts_over_mutual_tls(tmp_pa
     runner = await _serve_node(other, node, port)
     me = FakeNode(main)
     await me.supervisor.check_all()
-    collector = _collector(main, port, me.telemetry())
+    collector = _as(main, port, me.telemetry())
     try:
         await collector.collect_once()
         overview = collector.overview("beacon-1")
@@ -457,7 +442,7 @@ async def test_only_the_main_node_may_act_and_a_revoked_one_may_not_even_read(tm
     stranger = node_config(venue, tmp_path, 3)  # a valid beacon, but not the main node
     node, port = FakeNode(target, revoked=("beacon-4",)), _free_port()
     runner = await _serve_node(target, node, port)
-    collector = _collector(stranger, port, node.telemetry())
+    collector = _as(stranger, port, node.telemetry())
     revoked = node_config(venue, tmp_path, 4)
     try:
         await collector.collect_once()  # reading is fine
@@ -465,7 +450,7 @@ async def test_only_the_main_node_may_act_and_a_revoked_one_may_not_even_read(tm
         with pytest.raises(Exception, match="may not act"):
             await collector.act(2, ActionRequest(action="shutdown"))
         assert node.acted == []
-        blocked = _collector(revoked, port, node.telemetry())
+        blocked = _as(revoked, port, node.telemetry())
         await blocked.collect_once()
         assert not blocked.views[2].reachable and "revoked" in (blocked.views[2].error or "")
         if blocked._session:
@@ -483,10 +468,8 @@ async def test_an_operator_certificate_may_act(tmp_path: Path) -> None:
     runner = await _serve_node(target, node, port)
     ops = tmp_path / "ops"
     provision(venue, Role.OPERATOR, 1, ops, [])
-    operator = SimpleNamespace(
-        beacon_id=99, cert_file=ops / "operator.crt", key_file=ops / "operator.key", ca_file=venue.ca_file
-    )
-    collector = _collector(operator, port, node.telemetry())  # type: ignore[arg-type]
+    operator = (ops / "operator.crt", ops / "operator.key", venue.ca_file)
+    collector = _collector(99, operator, port, node.telemetry())
     try:
         assert (await collector.act(2, ActionRequest(action="uwb_off"))).ok
         assert node.acted == [("uwb_off", "operator-1")]
@@ -559,10 +542,6 @@ async def test_the_debug_bundle_holds_the_overview_and_every_log(tmp_path: Path,
         assert tar.extractfile("beacon-1/beacon.log").read() == b"beacon says hi\n"  # type: ignore[union-attr]
 
 
-def test_control_defaults() -> None:
-    assert ControlConfig().collect_interval_s == 10.0
-
-
 def test_the_committed_openapi_specs_match_the_code() -> None:
     from tests.test_deploy import load_tool
 
@@ -571,9 +550,3 @@ def test_the_committed_openapi_specs_match_the_code() -> None:
         path = openapi.OUT / name
         assert path.exists() and path.read_text(encoding="utf-8") == text, f"run python tools/openapi.py ({name})"
         validate(json.loads(text))  # valid OpenAPI 3.0, not just JSON
-
-
-def test_the_chrony_config_has_no_comment_after_a_directive(tmp_path: Path) -> None:
-    for main in (True, False):
-        text = TimeSync(main, "10.42.0.1", "10.42.0.0/24", conf=tmp_path / "huddle.conf").text
-        assert all("#" not in line for line in text.splitlines() if not line.startswith("#"))

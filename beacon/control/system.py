@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from beacon import wifi
+from beacon.config import WifiSection
 from beacon.control.models import Clock, Ping, Power, Station, System, WifiLink
 
 IW = "/usr/sbin/iw"
@@ -90,13 +91,13 @@ def parse_client(text: str) -> dict[str, float | int | None]:
     }
 
 
-def read_wifi(config: wifi.WifiConfig, run: Run = _run) -> WifiLink:
-    on = wifi.on_field(config, run)
-    link = WifiLink(role=config.role.value, on_field=on, address=config.address)
+def read_wifi(settings: WifiSection, hosting: bool, address: str, run: Run = _run) -> WifiLink:
+    on = wifi.on_field(settings, run)
+    link = WifiLink(role="ap" if hosting else "client", on_field=on, address=address)
     if not on:
         return link
-    dump = run([IW, "dev", config.interface, "station", "dump"])  # huddle-node runs as root
-    if config.role is wifi.Role.AP:
+    dump = run([IW, "dev", settings.interface, "station", "dump"])  # huddle-node runs as root
+    if hosting:
         link.stations = parse_stations(dump)
     else:
         for key, value in parse_client(dump).items():
@@ -191,3 +192,29 @@ def read_system(run: Run = _run, root: Path = Path("/")) -> System:
         disk_used_pct=round(100 * disk.used / disk.total, 1),
         power=power,
     )
+
+
+def board_model(path: Path = Path("/proc/device-tree/model")) -> str:
+    try:
+        return path.read_text().rstrip("\x00")
+    except OSError:
+        return ""
+
+
+# --- USB ---
+
+USB_DEVICES = Path("/sys/bus/usb/devices")
+FT4222 = ("0403", "601c")
+
+
+def usb_device_present(ids: tuple[str, str], devices: Path = USB_DEVICES) -> bool:
+    vendor, product = ids
+    for device in devices.glob("*"):
+        try:
+            if (device / "idVendor").read_text().strip() == vendor and (
+                device / "idProduct"
+            ).read_text().strip() == product:
+                return True
+        except OSError:
+            continue
+    return False
