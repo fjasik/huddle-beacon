@@ -51,7 +51,7 @@ kills the shell that runs it when stop and start share one SSH command). Status:
 
 ## Field network (Wi-Fi without a router)
 
-pi-1 hosts a hidden network "huddle field" (2.4 GHz channel 6 from 11 Dec, so the Zeros can join; WPA2; password
+pi-1 hosts a hidden network "huddle-field" (named "huddle field" before 11 Dec) (2.4 GHz channel 6 from 11 Dec, so the Zeros can join; WPA2; password
 in `data/field-wifi.psk`). Band and channel: `field_wifi` in `ansible/inventory/group_vars/huddle.yml`. Every other
 node joins it. Addresses: node N is 10.42.0.N. It comes up at boot; a client falls back to home Wi-Fi when it is out
 of range, and huddle-node moves it back when the field network is heard. A phone or laptop that joins gets an address

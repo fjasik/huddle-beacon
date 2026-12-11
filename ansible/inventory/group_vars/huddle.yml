@@ -7,7 +7,7 @@ venue_dir: "{{ repo }}/data/venues/{{ venue_id }}"
 cert_days: 182
 
 field_wifi:
-  ssid: huddle field
+  ssid: huddle-field
   band: "2.4"
   channel: 6
   country: ES

@@ -10,6 +10,7 @@
       - systemd-run
       - --collect
       - --on-active=10
+      - --timer-property=AccuracySec=1s
       - /bin/sh
       - -c
       - "{{ apply }}"
