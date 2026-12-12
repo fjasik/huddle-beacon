@@ -61,7 +61,6 @@
     mode: "{{ item.mode }}"
   loop:
     - {path: /opt/huddle-beacon, owner: root, mode: "0755"}
-    - {path: /opt/huddle-beacon/wheels, owner: root, mode: "0755"}
     - {path: /etc/huddle-beacon, owner: root, mode: "0750"}
     - {path: /var/lib/huddle-beacon, owner: huddle-beacon, mode: "0750"}
 

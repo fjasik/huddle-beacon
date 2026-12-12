@@ -27,10 +27,14 @@
   gather_facts: false
   become: false
   tasks:
-    - name: Wait for the node's API at its field address
-      ansible.builtin.wait_for:
-        host: "{{ field_subnet }}.{{ node_id }}"
-        port: "{{ node.control.api_port }}"
-        timeout: 300
-      delegate_to: "{{ groups['reference'][0] }}"
+    # Plain ssh to pi-1, not delegate_to: a first run's -e ansible_host would redirect a delegated connection too.
+    - name: Wait for the node's API at its field address, seen from pi-1
+      ansible.builtin.command:
+        argv: [ssh, -F, "{{ inventory_dir }}/../ssh_config", huddle-wired, "{{ wait }}"]
+      vars:
+        wait: >-
+          timeout 300 bash -c 'until timeout 2 bash -c "</dev/tcp/{{ field_subnet }}.{{ node_id }}/{{ node.control.api_port }}"
+          2>/dev/null; do sleep 3; done'
+      delegate_to: localhost
+      changed_when: false
       when: not ansible_check_mode
