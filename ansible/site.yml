@@ -10,6 +10,30 @@
     - huddle_beacon
     - bluetooth
     - uwb
-    # Last: a new address or network can cut this SSH session.
     - home_network
     - field_wifi
+  post_tasks:
+    # Each of these can cut this SSH session (a new address, or huddle-node moving the node onto the field network),
+    # so they run on a timer after Ansible has left. huddle-node goes last, to find the node's final networks.
+    - name: Apply the network changes and start huddle-node, after Ansible has left the node
+      ansible.builtin.command:
+        argv: [systemd-run, --collect, --on-active=5, --timer-property=AccuracySec=1s, /bin/sh, -c, "{{ steps | join('; ') }}"]
+      vars:
+        running: "{{ ansible_facts.services.get('huddle-node.service', {}).get('state') == 'running' }}"
+        restart: "{{ huddle_beacon_restart | default(false) or not running }}"
+        steps: "{{ home_network_up | default([]) + field_wifi_up | default([]) + (['systemctl restart huddle-node'] if restart else []) }}"
+      when: steps | length > 0
+      changed_when: true
+
+- name: Check each node from the reference, on the field network
+  hosts: huddle
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Wait for the node's API at its field address
+      ansible.builtin.wait_for:
+        host: "{{ field_subnet }}.{{ node_id }}"
+        port: "{{ node.control.api_port }}"
+        timeout: 300
+      delegate_to: "{{ groups['reference'][0] }}"
+      when: not ansible_check_mode

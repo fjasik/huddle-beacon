@@ -1,3 +1,6 @@
 profile: light
+# The Zeros were flashed with this user; the Pi 4s keep Qorvo's image user (qorvo).
+ansible_user: pingwin
+uwb_user: pingwin
 # The Zero's SD card wears out first, and the panel reads the logs live anyway.
 journal_storage: volatile

@@ -14,6 +14,10 @@
       'uwb': {'enabled': uwb_enabled},
       'control': {'pin_hash': lookup('file', repo ~ '/data/control-pin.hash')},
     } -%}
+{%- if uwb_user is defined -%}
+{%-   set uwb_tool = '/home/%s/UWB-Qorvo-Tools/.venv/bin/run_fira_dt' | format(uwb_user) -%}
+{%-   set settings = settings | combine({'uwb': {'user': uwb_user, 'tool': uwb_tool}}, recursive=true) -%}
+{%- endif -%}
 {%- if profile == 'reference' -%}
 {%-   set settings = settings | combine({'uwb': {'responders': kit.responders}, 'control': {'nodes': others}}, recursive=true) -%}
 {%- endif -%}

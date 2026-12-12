@@ -2,16 +2,15 @@
   ansible.builtin.command: nmcli connection reload
   changed_when: true
 
-# Delayed, like the field profile: the new address drops this SSH session.
+# Recorded, not run: a new address cuts this SSH session. site.yml applies them once Ansible has left the node.
 - name: Apply the wired profile
-  ansible.builtin.command: systemd-run --collect --on-active=10 --timer-property=AccuracySec=1s nmcli connection up huddle-home-wired
-  changed_when: true
+  ansible.builtin.set_fact:
+    home_network_up: "{{ home_network_up | default([]) + ['nmcli connection up huddle-home-wired'] }}"
 
 - name: Apply the home Wi-Fi profile
-  ansible.builtin.command:
-    argv: [systemd-run, --collect, --on-active=10, --timer-property=AccuracySec=1s, /bin/sh, -c, "{{ apply }}"]
+  ansible.builtin.set_fact:
+    home_network_up: "{{ home_network_up | default([]) + [apply] }}"
   vars:
     apply: >-
       for name in {{ home_network_profiles.stdout_lines | map('quote') | join(' ') }}; do
       nmcli -t -f NAME connection show --active | grep -qxF "$name" && nmcli connection up "$name"; done; true
-  changed_when: true

@@ -67,21 +67,31 @@ From WSL, in `huddle-beacon/ansible/` (`./play` is `ansible-playbook` with this 
 The code deployed is the last commit (`git archive HEAD`); uncommitted changes stay behind. Nodes download
 nothing: the wheels and chrony's .deb travel from the PC, so a node on the field network (no internet) installs too.
 
-Order for a kit-wide change (a new band, say): the clients first, pi-1 last. The Wi-Fi change is applied 10 s after
-Ansible is done with a node, so a dropped connection doesn't break the run.
+Order for a kit-wide change (a new band, say): the clients first, pi-1 last.
+
+How a run ends: anything that can cut Ansible's connection (a new address, the field profile, starting huddle-node,
+which moves a node onto the field network) is only recorded during the run. The last step on each node hands them to
+a 5 s timer, once Ansible is done with it. Then pi-1 waits, up to 5 minutes, for each node's API to answer at
+`10.42.0.N`: a run that ends green means the node is on the field network with huddle-node up.
 
 ## A new Pi Zero
 
 1. Raspberry Pi Imager: Raspberry Pi OS Lite (64-bit), the Legacy Bookworm image (Python 3.11, like the Pi 4s).
-   Settings: hostname `huddle-zero-N`, user `qorvo`, SSH with the public key of `id_rsa`, Wi-Fi `vodafoneE4BE`,
-   country ES.
-2. Its first address (from the router; Ansible then fixes it to its home address): pass `-e ansible_host=<address>`.
-3. The board: a plain USB-C to micro-USB cable into the Zero's USB port (not PWR). `ssh qorvo@<address> lsusb` should
-   show `0403:601c` (FT4222). If not: add `dtoverlay=dwc2,dr_mode=host` to `/boot/firmware/config.txt` and reboot.
-4. `./play site.yml --limit huddle-zero-N -e ansible_host=<address>`. It installs UQT, then the node. Then, on the Zero:
-   `~/UWB-Qorvo-Tools/.venv/bin/get_device_info -p ftdi://FT4222` must answer.
-5. Once the Zero hears the field network it moves onto it (huddle-node does that). From then on its `ansible_host` is
-   `10.42.0.N`, reached through pi-1. Run `./play site.yml --limit qorvo-pi-1` so the panel collects it.
+   Settings: hostname `huddle-zero-N`, user `pingwin` (the `light` group's `ansible_user`), SSH with the public key
+   of `id_rsa`, Wi-Fi `vodafoneE4BE`, country ES. Write the name on the Zero and its card.
+2. Its first address comes from the router: find it by name (`ping huddle-zero-N.local`).
+3. The board: a micro-USB to USB-C data cable from the Zero's USB port (the middle one, not PWR) to the board.
+   `ssh pingwin@<address> lsusb` should show `0403:601c` (FT4222). If not: add `dtoverlay=dwc2,dr_mode=host` to
+   `/boot/firmware/config.txt` and reboot.
+4. `./play site.yml --limit huddle-zero-N -e ansible_host=<address>`. The first run takes about 20 minutes (the
+   Zero builds its Python environment slowly). It ends with the Zero on the field network. Then, on the Zero
+   (`ssh huddle-field-N` from Windows): `~/UWB-Qorvo-Tools/.venv/bin/get_device_info -p ftdi://FT4222` must answer.
+5. From then on the inventory reaches it at `10.42.0.N` through pi-1: no `-e ansible_host`. Off the field network
+   (pi-1 off), pass its home address instead: `-e ansible_host=192.168.0.16N`.
+6. A node new to the inventory: run `./play site.yml --limit qorvo-pi-1` too, so the panel collects it.
+
+A Zero's Wi-Fi is weak (its antenna is tiny). Wi-Fi power saving is off on every node, because with it on a Zero's
+link stalled for minutes. Still, place the Zeros within good range of pi-1.
 
 ## If something goes wrong
 

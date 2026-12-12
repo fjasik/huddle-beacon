@@ -1,5 +1,5 @@
+# Recorded, not run: starting huddle-node can move the node onto the field network and cut this SSH session.
+# site.yml restarts it once Ansible has left the node.
 - name: Restart huddle-node
-  ansible.builtin.systemd_service:
-    name: huddle-node
-    state: restarted
-    daemon_reload: true
+  ansible.builtin.set_fact:
+    huddle_beacon_restart: true

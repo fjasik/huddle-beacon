@@ -1,5 +1,6 @@
 # The Pi Zero 2 W anchors, each driving a bare QM35 board over USB. Node IDs follow the Pi 4s'.
-# Reached at their home address; once a Zero is on the field network: -e ansible_host=10.42.0.N (through pi-1).
+# Reached at their field address through pi-1, like pi-2 and pi-3. A Zero's first run, from the home network:
+# -e ansible_host=<its address there>.
 huddle:
   children:
     light:
@@ -14,7 +15,7 @@ huddle:
           node_id: 6
           home_address: 192.168.0.169
       vars:
-        ansible_host: "{{ home_address }}"
+        ansible_host: "{{ field_subnet }}.{{ node_id }}"
 
 # Flashed and ready, but with no board: kept out of the kit so nothing waits for them.
 spare_zeros:
