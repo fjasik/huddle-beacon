@@ -70,9 +70,10 @@ nothing: the wheels and chrony's .deb travel from the PC, so a node on the field
 Order for a kit-wide change (a new band, say): the clients first, pi-1 last.
 
 How a run ends: anything that can cut Ansible's connection (a new address, the field profile, starting huddle-node,
-which moves a node onto the field network) is only recorded during the run. The last step on each node hands them to
-a 5 s timer, once Ansible is done with it. Then pi-1 waits, up to 5 minutes, for each node's API to answer at
-`10.42.0.N`: a run that ends green means the node is on the field network with huddle-node up.
+which moves a node onto the field network) waits for the last step on each node, which hands it to a 5 s timer once
+Ansible is done with the node. huddle-node restarts at the end of every run, so it always runs what was just
+installed. Then pi-1 waits, up to 5 minutes, for each node's API to answer at `10.42.0.N`: a run that ends green
+means the node is on the field network with huddle-node up.
 
 ## A new Pi Zero
 
@@ -95,6 +96,9 @@ link stalled for minutes. Still, place the Zeros within good range of pi-1.
 
 ## If something goes wrong
 
+- **A run failed:** fix the cause and run it again; the next run picks up where it stopped (it installs again if the
+  install never finished, and restarts huddle-node). If the failed run had changed a network setting (an address, the
+  field network), also reboot the node (`sudo reboot`): NetworkManager applies its saved profiles at boot.
 - **A node can't be reached:** the field network is reached only through pi-1's cable (`ssh -F ssh_config huddle-wired`).
 - **`config: ...` when writing beacon.toml:** the node refused the config; the message names the setting.
 - **Peers never connect:** check both clocks (`chronyc tracking`): certificates are valid only from their issue time.

@@ -33,4 +33,3 @@
         name: huddle-beacon
         groups: bluetooth
         append: true
-      notify: Restart huddle-node

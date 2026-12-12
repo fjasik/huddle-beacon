@@ -72,24 +72,17 @@
     mode: "0644"
   register: huddle_beacon_wheels
 
-# Unpacked afresh so no wheel from an older build is left for pip to pick.
-- name: Unpack the wheels
-  ansible.builtin.shell: |
-    set -euo pipefail
-    rm -rf /opt/huddle-beacon/wheels && mkdir /opt/huddle-beacon/wheels
-    tar -xf /opt/huddle-beacon/wheels.tar -C /opt/huddle-beacon/wheels
-  args:
-    executable: /bin/bash
-  when: huddle_beacon_wheels.changed  # noqa: no-handler (the install below needs them now, not at the end)
-  changed_when: true
+# The version number never changes, so the commit and the wheels' checksum say whether anything did.
+- name: Name the build
+  ansible.builtin.set_fact:
+    huddle_beacon_build: "{{ hostvars[ansible_play_hosts[0]].huddle_beacon_commit.stdout }} {{ huddle_beacon_wheels.checksum | default('') }}"
 
-# The version number never changes, so the commit says whether the code did.
-- name: Record the commit to install
-  ansible.builtin.copy:
-    content: "{{ hostvars[ansible_play_hosts[0]].huddle_beacon_commit.stdout }}\n"
-    dest: /opt/huddle-beacon/commit
-    mode: "0644"
-  register: huddle_beacon_code
+- name: Read the build installed
+  ansible.builtin.command: cat /opt/huddle-beacon/installed
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: huddle_beacon_installed
 
 - name: Create the Python environment
   ansible.builtin.command: python3 -m venv /opt/huddle-beacon/venv
@@ -97,9 +90,12 @@
     creates: /opt/huddle-beacon/venv/bin/python
   register: huddle_beacon_venv
 
+# Unpacked afresh so no wheel from an older build is left for pip to pick.
 - name: Install the code
   ansible.builtin.shell: |
     set -euo pipefail
+    rm -rf /opt/huddle-beacon/wheels && mkdir /opt/huddle-beacon/wheels
+    tar -xf /opt/huddle-beacon/wheels.tar -C /opt/huddle-beacon/wheels
     pip=/opt/huddle-beacon/venv/bin/pip
     $pip install --quiet --no-index --force-reinstall --no-deps "$WHEEL"
     $pip install --quiet --no-index --find-links /opt/huddle-beacon/wheels "$WHEEL[ble]"
@@ -107,9 +103,20 @@
     executable: /bin/bash
   environment:
     WHEEL: "/opt/huddle-beacon/wheels/{{ hostvars[ansible_play_hosts[0]].huddle_beacon_wheel.stdout_lines[-1] }}"
-  when: huddle_beacon_code.changed or huddle_beacon_venv.changed
+  when: huddle_beacon_installed.stdout != huddle_beacon_build or huddle_beacon_venv.changed
   changed_when: true
-  notify: Restart huddle-node
+
+# Written only after a good install, so the next run retries a failed one.
+- name: Record the build installed
+  ansible.builtin.copy:
+    content: "{{ huddle_beacon_build }}\n"
+    dest: /opt/huddle-beacon/installed
+    mode: "0644"
+
+- name: Remove the old commit record
+  ansible.builtin.file:
+    path: /opt/huddle-beacon/commit
+    state: absent
 
 - name: Check for the node's key
   ansible.builtin.stat:
@@ -181,7 +188,6 @@
     - "{{ repo }}/data/provision/beacon-{{ node_id }}/beacon.cert"
     - "{{ venue_dir }}/venue-ca.crt"
     - "{{ venue_dir }}/venue.pub"
-  notify: Restart huddle-node
 
 - name: Write the config, checked on the node itself
   ansible.builtin.copy:
@@ -191,7 +197,6 @@
     group: huddle-beacon
     mode: "0640"
     validate: /opt/huddle-beacon/venv/bin/python -m beacon config check %s
-  notify: Restart huddle-node
 
 - name: Remove the old Wi-Fi password copy
   ansible.builtin.file:
@@ -216,7 +221,6 @@
     src: huddle-node.service
     dest: /etc/systemd/system/huddle-node.service
     mode: "0644"
-  notify: Restart huddle-node
 
 # Enabled only: site.yml starts it last, because it can move the node onto the field network.
 - name: Start huddle-node at boot
